@@ -58,7 +58,8 @@ def sync_detailed(
 
      Reports whether an account can register this username now. Accounts and organizations share one
     namespace, so a name either one holds, in any case, is taken. The answer can change before the name
-    is registered.
+    is registered. After too many checks from one address, this answers 429 with Retry-After: wait that
+    long and retry, or let registration decide.
 
     Args:
         name (str): A name: of an account, an organization or an agent. Accounts and organizations
@@ -94,7 +95,8 @@ def sync(
 
      Reports whether an account can register this username now. Accounts and organizations share one
     namespace, so a name either one holds, in any case, is taken. The answer can change before the name
-    is registered.
+    is registered. After too many checks from one address, this answers 429 with Retry-After: wait that
+    long and retry, or let registration decide.
 
     Args:
         name (str): A name: of an account, an organization or an agent. Accounts and organizations
@@ -125,7 +127,8 @@ async def asyncio_detailed(
 
      Reports whether an account can register this username now. Accounts and organizations share one
     namespace, so a name either one holds, in any case, is taken. The answer can change before the name
-    is registered.
+    is registered. After too many checks from one address, this answers 429 with Retry-After: wait that
+    long and retry, or let registration decide.
 
     Args:
         name (str): A name: of an account, an organization or an agent. Accounts and organizations
@@ -159,7 +162,8 @@ async def asyncio(
 
      Reports whether an account can register this username now. Accounts and organizations share one
     namespace, so a name either one holds, in any case, is taken. The answer can change before the name
-    is registered.
+    is registered. After too many checks from one address, this answers 429 with Retry-After: wait that
+    long and retry, or let registration decide.
 
     Args:
         name (str): A name: of an account, an organization or an agent. Accounts and organizations

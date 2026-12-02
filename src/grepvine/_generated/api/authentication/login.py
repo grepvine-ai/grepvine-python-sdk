@@ -68,8 +68,9 @@ def sync_detailed(
 
      Signs in with a username or email address and a password, and starts a browser session: the response
     sets the session cookie and returns, in X-Csrf-Token, the token every state change made with that
-    cookie must send. A 401 means the credentials were not accepted. Programs authenticate with an API
-    key instead.
+    cookie must send. A 401 means the credentials were not accepted. After too many refused attempts for
+    one account or from one address, sign-in answers 429 with Retry-After, even with the right password:
+    wait that long and retry. Programs authenticate with an API key instead.
 
     Args:
         body (LoginRequest): Credentials for a new session.
@@ -102,8 +103,9 @@ def sync(
 
      Signs in with a username or email address and a password, and starts a browser session: the response
     sets the session cookie and returns, in X-Csrf-Token, the token every state change made with that
-    cookie must send. A 401 means the credentials were not accepted. Programs authenticate with an API
-    key instead.
+    cookie must send. A 401 means the credentials were not accepted. After too many refused attempts for
+    one account or from one address, sign-in answers 429 with Retry-After, even with the right password:
+    wait that long and retry. Programs authenticate with an API key instead.
 
     Args:
         body (LoginRequest): Credentials for a new session.
@@ -131,8 +133,9 @@ async def asyncio_detailed(
 
      Signs in with a username or email address and a password, and starts a browser session: the response
     sets the session cookie and returns, in X-Csrf-Token, the token every state change made with that
-    cookie must send. A 401 means the credentials were not accepted. Programs authenticate with an API
-    key instead.
+    cookie must send. A 401 means the credentials were not accepted. After too many refused attempts for
+    one account or from one address, sign-in answers 429 with Retry-After, even with the right password:
+    wait that long and retry. Programs authenticate with an API key instead.
 
     Args:
         body (LoginRequest): Credentials for a new session.
@@ -163,8 +166,9 @@ async def asyncio(
 
      Signs in with a username or email address and a password, and starts a browser session: the response
     sets the session cookie and returns, in X-Csrf-Token, the token every state change made with that
-    cookie must send. A 401 means the credentials were not accepted. Programs authenticate with an API
-    key instead.
+    cookie must send. A 401 means the credentials were not accepted. After too many refused attempts for
+    one account or from one address, sign-in answers 429 with Retry-After, even with the right password:
+    wait that long and retry. Programs authenticate with an API key instead.
 
     Args:
         body (LoginRequest): Credentials for a new session.

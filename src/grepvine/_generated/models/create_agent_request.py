@@ -27,8 +27,8 @@ class CreateAgentRequest:
             and `manage_index`, as for a key. `create_index` needs every index.
         description (str): What the agent is for, at most 1,024 characters.
         indexes (list[str]): The indexes a key reaches, by name, in the key's one organization. Omitted for every index
-            of its organizations, including indexes created later. A request names at least one; a key's list is empty once
-            every index it named is deleted.
+            of its organizations, including indexes created later. An empty list reaches no index. A request may send one,
+            and a list becomes empty once every index it named is deleted.
     """
 
     name: str

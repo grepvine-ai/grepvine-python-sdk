@@ -76,7 +76,8 @@ def sync_detailed(
 
      Deletes up to 2,048 documents. Each document is deleted on its own: a document that does not
     exist or whose precondition fails is not deleted, the others are, and the result of each document
-    says which happened. Retrying with the same Idempotency-Key returns the same results.
+    says which happened. Retrying with the same Idempotency-Key returns the same results. The body is
+    at most 128 MiB; a larger one is refused with 413 `request_too_large`.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and
@@ -123,7 +124,8 @@ def sync(
 
      Deletes up to 2,048 documents. Each document is deleted on its own: a document that does not
     exist or whose precondition fails is not deleted, the others are, and the result of each document
-    says which happened. Retrying with the same Idempotency-Key returns the same results.
+    says which happened. Retrying with the same Idempotency-Key returns the same results. The body is
+    at most 128 MiB; a larger one is refused with 413 `request_too_large`.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and
@@ -165,7 +167,8 @@ async def asyncio_detailed(
 
      Deletes up to 2,048 documents. Each document is deleted on its own: a document that does not
     exist or whose precondition fails is not deleted, the others are, and the result of each document
-    says which happened. Retrying with the same Idempotency-Key returns the same results.
+    says which happened. Retrying with the same Idempotency-Key returns the same results. The body is
+    at most 128 MiB; a larger one is refused with 413 `request_too_large`.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and
@@ -210,7 +213,8 @@ async def asyncio(
 
      Deletes up to 2,048 documents. Each document is deleted on its own: a document that does not
     exist or whose precondition fails is not deleted, the others are, and the result of each document
-    says which happened. Retrying with the same Idempotency-Key returns the same results.
+    says which happened. Retrying with the same Idempotency-Key returns the same results. The body is
+    at most 128 MiB; a larger one is refused with 413 `request_too_large`.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and

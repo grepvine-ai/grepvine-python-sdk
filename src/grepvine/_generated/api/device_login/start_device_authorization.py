@@ -65,7 +65,8 @@ def sync_detailed(
     the user `user_code` and send them to `verification_uri` (or `verification_uri_complete`) to approve
     it in a signed-in browser, then poll for the API key with `device_code`. The authorization expires
     after `expires_in` seconds. A device may ask for a new secret of an agent instead of an API key,
-    with `agent_secret` and none of the key's fields.
+    with `agent_secret` and none of the key's fields. After too many authorizations are started from one
+    address, this answers 429 with Retry-After: wait that long and retry.
 
     Args:
         body (DeviceAuthorizationRequest): Starts a device authorization. The scope fields are
@@ -104,7 +105,8 @@ def sync(
     the user `user_code` and send them to `verification_uri` (or `verification_uri_complete`) to approve
     it in a signed-in browser, then poll for the API key with `device_code`. The authorization expires
     after `expires_in` seconds. A device may ask for a new secret of an agent instead of an API key,
-    with `agent_secret` and none of the key's fields.
+    with `agent_secret` and none of the key's fields. After too many authorizations are started from one
+    address, this answers 429 with Retry-After: wait that long and retry.
 
     Args:
         body (DeviceAuthorizationRequest): Starts a device authorization. The scope fields are
@@ -138,7 +140,8 @@ async def asyncio_detailed(
     the user `user_code` and send them to `verification_uri` (or `verification_uri_complete`) to approve
     it in a signed-in browser, then poll for the API key with `device_code`. The authorization expires
     after `expires_in` seconds. A device may ask for a new secret of an agent instead of an API key,
-    with `agent_secret` and none of the key's fields.
+    with `agent_secret` and none of the key's fields. After too many authorizations are started from one
+    address, this answers 429 with Retry-After: wait that long and retry.
 
     Args:
         body (DeviceAuthorizationRequest): Starts a device authorization. The scope fields are
@@ -175,7 +178,8 @@ async def asyncio(
     the user `user_code` and send them to `verification_uri` (or `verification_uri_complete`) to approve
     it in a signed-in browser, then poll for the API key with `device_code`. The authorization expires
     after `expires_in` seconds. A device may ask for a new secret of an agent instead of an API key,
-    with `agent_secret` and none of the key's fields.
+    with `agent_secret` and none of the key's fields. After too many authorizations are started from one
+    address, this answers 429 with Retry-After: wait that long and retry.
 
     Args:
         body (DeviceAuthorizationRequest): Starts a device authorization. The scope fields are

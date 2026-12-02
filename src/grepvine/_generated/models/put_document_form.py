@@ -9,6 +9,7 @@ from .. import types
 
 from ..types import UNSET, Unset
 
+from ..models.search_from import SearchFrom
 from ..types import File
 from io import BytesIO
 
@@ -29,11 +30,18 @@ class PutDocumentForm:
         content (File): The document bytes, at most 1 GiB. Valid UTF-8 of at most 100 MiB is searchable; other content
             is stored without being searchable.
         metadata (Metadata): Document metadata as a request sends it. Values are plain or tagged.
+        search_from (SearchFrom): Where a search starts matching the document. `start` (the default) searches every
+            line.
+            `frontmatter` starts after a leading frontmatter block: a first line of `---` and a closing line of
+            `---` or `...`, ending within the first 64 KiB and followed by at least one more line. A document
+            without such a block is searched whole. The document is stored and returned unchanged, and results
+            report its own line numbers; the lines before the start never match. Optional.
     """
 
     key: str
     content: File
     metadata: Metadata | None = None
+    search_from: SearchFrom | None = None
 
     def to_dict(self) -> dict[str, Any]:
         key = self.key
@@ -43,6 +51,10 @@ class PutDocumentForm:
         metadata: dict[str, Any] | Unset = UNSET
         if not isinstance(_metadata_value, Unset):
             metadata = _metadata_value.to_dict()
+        _search_from_value = UNSET if self.search_from is None else self.search_from
+        search_from: str | Unset = UNSET
+        if not isinstance(_search_from_value, Unset):
+            search_from = _search_from_value.value
 
         field_dict: dict[str, Any] = {}
 
@@ -54,6 +66,8 @@ class PutDocumentForm:
         )
         if metadata is not UNSET:
             field_dict["metadata"] = metadata
+        if search_from is not UNSET:
+            field_dict["search_from"] = search_from
 
         return field_dict
 
@@ -70,6 +84,11 @@ class PutDocumentForm:
                     "metadata",
                     (None, json.dumps(self.metadata.to_dict()).encode(), "application/json"),
                 )
+            )
+
+        if self.search_from is not None and not isinstance(self.search_from, Unset):
+            files.append(
+                ("search_from", (None, str(self.search_from.value).encode(), "text/plain"))
             )
 
         return files
@@ -90,10 +109,18 @@ class PutDocumentForm:
         else:
             metadata = Metadata.from_dict(_metadata)
 
+        _search_from = d.pop("search_from", UNSET)
+        search_from: SearchFrom | Unset
+        if isinstance(_search_from, Unset):
+            search_from = UNSET
+        else:
+            search_from = SearchFrom(_search_from)
+
         put_document_form = cls(
             key=key,
             content=content,
             metadata=(None if isinstance(metadata, Unset) else metadata),
+            search_from=(None if isinstance(search_from, Unset) else search_from),
         )
 
         return put_document_form

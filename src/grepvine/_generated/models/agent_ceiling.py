@@ -23,8 +23,8 @@ class AgentCeiling:
         permissions (list[Permission]): What an agent may do, each named once: `search`, `read`, `write`, `create_index`
             and `manage_index`, as for a key. `create_index` needs every index.
         indexes (list[str]): The indexes a key reaches, by name, in the key's one organization. Omitted for every index
-            of its organizations, including indexes created later. A request names at least one; a key's list is empty once
-            every index it named is deleted.
+            of its organizations, including indexes created later. An empty list reaches no index. A request may send one,
+            and a list becomes empty once every index it named is deleted.
     """
 
     permissions: list[Permission]

@@ -73,6 +73,7 @@ from .query_request_mode import QueryRequestMode
 from .query_result import QueryResult
 from .register_request import RegisterRequest
 from .role import Role
+from .search_from import SearchFrom
 from .signup_mode import SignupMode
 from .staff_role import StaffRole
 from .storage_usage import StorageUsage
@@ -168,6 +169,7 @@ __all__ = (
     "QueryResult",
     "RegisterRequest",
     "Role",
+    "SearchFrom",
     "SignupMode",
     "StaffRole",
     "StorageUsage",

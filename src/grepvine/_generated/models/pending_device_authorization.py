@@ -34,8 +34,8 @@ class PendingDeviceAuthorization:
                 namespace; an agent's name is unique within its organization. A name keeps the case it was created with, and any
                 spelling that differs only in case refers to it; nothing else in the same namespace can take such a spelling.
             indexes (list[str]): The indexes a key reaches, by name, in the key's one organization. Omitted for every index
-                of its organizations, including indexes created later. A request names at least one; a key's list is empty once
-                every index it named is deleted.
+                of its organizations, including indexes created later. An empty list reaches no index. A request may send one,
+                and a list becomes empty once every index it named is deleted.
             permissions (list[Permission]): The permissions a key carries, each named once.
             expires_at (datetime.datetime): When the key the device receives stops working. Omitted when it never expires.
     """

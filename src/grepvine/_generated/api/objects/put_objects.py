@@ -85,7 +85,12 @@ def sync_detailed(
     way is searchable. Store binary content, or a document over 16 MiB, with the
     single-document endpoint. The body may be sent with `Content-Encoding: gzip`; the service decodes it
     before applying the limits below, and answers any other content encoding with 415
-    `unsupported_content_encoding`.
+    `unsupported_content_encoding`. The body, after decoding, is at most 128 MiB; a larger one is
+    refused with 413 `request_too_large`. More than 2,048 documents, 16 MiB of combined content, or one
+    line over 64 MiB is refused with 413 `batch_too_large`.
+    A document the service refuses, such as one whose metadata is over its limits, fails the whole batch
+    before any document is stored: the 400 names that document in an `invalid_document` detail, and the
+    client fixes it and sends the batch again.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and
@@ -138,7 +143,12 @@ def sync(
     way is searchable. Store binary content, or a document over 16 MiB, with the
     single-document endpoint. The body may be sent with `Content-Encoding: gzip`; the service decodes it
     before applying the limits below, and answers any other content encoding with 415
-    `unsupported_content_encoding`.
+    `unsupported_content_encoding`. The body, after decoding, is at most 128 MiB; a larger one is
+    refused with 413 `request_too_large`. More than 2,048 documents, 16 MiB of combined content, or one
+    line over 64 MiB is refused with 413 `batch_too_large`.
+    A document the service refuses, such as one whose metadata is over its limits, fails the whole batch
+    before any document is stored: the 400 names that document in an `invalid_document` detail, and the
+    client fixes it and sends the batch again.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and
@@ -186,7 +196,12 @@ async def asyncio_detailed(
     way is searchable. Store binary content, or a document over 16 MiB, with the
     single-document endpoint. The body may be sent with `Content-Encoding: gzip`; the service decodes it
     before applying the limits below, and answers any other content encoding with 415
-    `unsupported_content_encoding`.
+    `unsupported_content_encoding`. The body, after decoding, is at most 128 MiB; a larger one is
+    refused with 413 `request_too_large`. More than 2,048 documents, 16 MiB of combined content, or one
+    line over 64 MiB is refused with 413 `batch_too_large`.
+    A document the service refuses, such as one whose metadata is over its limits, fails the whole batch
+    before any document is stored: the 400 names that document in an `invalid_document` detail, and the
+    client fixes it and sends the batch again.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and
@@ -237,7 +252,12 @@ async def asyncio(
     way is searchable. Store binary content, or a document over 16 MiB, with the
     single-document endpoint. The body may be sent with `Content-Encoding: gzip`; the service decodes it
     before applying the limits below, and answers any other content encoding with 415
-    `unsupported_content_encoding`.
+    `unsupported_content_encoding`. The body, after decoding, is at most 128 MiB; a larger one is
+    refused with 413 `request_too_large`. More than 2,048 documents, 16 MiB of combined content, or one
+    line over 64 MiB is refused with 413 `batch_too_large`.
+    A document the service refuses, such as one whose metadata is over its limits, fails the whole batch
+    before any document is stored: the 400 names that document in an `invalid_document` detail, and the
+    client fixes it and sends the batch again.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and

@@ -19,7 +19,9 @@ class ErrorDetail:
     """One piece of information about an error. `type` names what it is and which `metadata` keys it carries;
     clients ignore types they do not know. `missing_permission`: the API key lacks the permission
     `metadata.permission` names. `agent_missing_permission`: the agent lacks the permission
-    `metadata.permission` names; one of its managers can grant it.
+    `metadata.permission` names; one of its managers can grant it. `invalid_document`: a batch was refused for
+    one of its documents. `metadata.index` is the document's 0-based position in the request, `metadata.key` its key
+    when the key is valid, and `metadata.limit` is `metadata_bytes` when its metadata is over 64 KiB.
 
         Attributes:
             type_ (str): What the detail is, such as `missing_permission`.

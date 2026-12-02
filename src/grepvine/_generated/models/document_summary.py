@@ -6,6 +6,7 @@ from typing import Any, TypeVar, TYPE_CHECKING
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
+from ..types import UNSET, Unset
 
 import datetime
 
@@ -29,6 +30,8 @@ class DocumentSummary:
         updated_at (datetime.datetime): When the document's current revision was stored.
         searchable (bool): Whether a search can match this document. False for content that is not valid UTF-8 or is
             over 100 MiB; such a document is stored and served but never returned by a query.
+        search_from_line (int): The first line a search can match, present only when the document was stored with
+            `search_from: frontmatter` and its search starts after its frontmatter block. Absent, search starts at line 1.
     """
 
     key: str
@@ -37,6 +40,7 @@ class DocumentSummary:
     metadata: TaggedMetadata
     updated_at: datetime.datetime
     searchable: bool
+    search_from_line: int | None = None
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -46,6 +50,8 @@ class DocumentSummary:
         metadata = self.metadata.to_dict()
         updated_at = self.updated_at.isoformat()
         searchable = self.searchable
+        _search_from_line_value = UNSET if self.search_from_line is None else self.search_from_line
+        search_from_line = _search_from_line_value
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -59,6 +65,8 @@ class DocumentSummary:
                 "searchable": searchable,
             }
         )
+        if search_from_line is not UNSET:
+            field_dict["search_from_line"] = search_from_line
 
         return field_dict
 
@@ -79,6 +87,8 @@ class DocumentSummary:
 
         searchable = d.pop("searchable")
 
+        search_from_line = d.pop("search_from_line", UNSET)
+
         document_summary = cls(
             key=key,
             revision=revision,
@@ -86,6 +96,7 @@ class DocumentSummary:
             metadata=metadata,
             updated_at=updated_at,
             searchable=searchable,
+            search_from_line=(None if isinstance(search_from_line, Unset) else search_from_line),
         )
 
         document_summary.additional_properties = d

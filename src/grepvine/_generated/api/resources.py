@@ -64,6 +64,7 @@ from ..models.query_request import QueryRequest
 from ..models.query_request_mode import QueryRequestMode
 from ..models.query_result import QueryResult
 from ..models.register_request import RegisterRequest
+from ..models.search_from import SearchFrom
 from ..models.tagged_boolean_metadata_value import TaggedBooleanMetadataValue
 from ..models.tagged_integer_metadata_value import TaggedIntegerMetadataValue
 from ..models.tagged_number_metadata_value import TaggedNumberMetadataValue
@@ -1336,6 +1337,7 @@ class Documents:
             | TaggedTimestampMetadataValue,
         ]
         | None = None,
+        search_from: Literal["start", "frontmatter"] | None = None,
         idempotency_key: str | None = None,
         if_match: str | None = None,
         if_none_match: Literal["*"] | None = None,
@@ -1360,6 +1362,16 @@ class Documents:
             content: The document bytes, at most 1 GiB. Valid UTF-8 of at most 100 MiB is searchable;
                 other content is stored without being searchable.
             metadata: Document metadata as a request sends it. Values are plain or tagged.
+            search_from: Where a search starts matching the document. `start` (the default) searches
+                every line.
+                `frontmatter` starts after a leading frontmatter block: a first line of `---` and a closing
+                line of
+                `---` or `...`, ending within the first 64 KiB and followed by at least one more line. A
+                document
+                without such a block is searched whole. The document is stored and returned unchanged, and
+                results
+                report its own line numbers; the lines before the start never match. Optional.
+                 One of ``"start"``, ``"frontmatter"``.
             idempotency_key:
             if_match:
             if_none_match: One of ``"*"``.
@@ -1385,6 +1397,8 @@ class Documents:
         fields["content"] = content
         if metadata is not None:
             fields["metadata"] = _model(Metadata, metadata)
+        if search_from is not None:
+            fields["search_from"] = SearchFrom(search_from)
         kwargs["body"] = PutDocumentForm(**fields)
 
         response = put_document.sync_detailed(**kwargs)
@@ -1498,7 +1512,15 @@ class Documents:
         single-document endpoint. The body may be sent with `Content-Encoding: gzip`; the service
         decodes it
         before applying the limits below, and answers any other content encoding with 415
-        `unsupported_content_encoding`.
+        `unsupported_content_encoding`. The body, after decoding, is at most 128 MiB; a larger one is
+        refused with 413 `request_too_large`. More than 2,048 documents, 16 MiB of combined content, or
+        one
+        line over 64 MiB is refused with 413 `batch_too_large`.
+        A document the service refuses, such as one whose metadata is over its limits, fails the whole
+        batch
+        before any document is stored: the 400 names that document in an `invalid_document` detail, and
+        the
+        client fixes it and sends the batch again.
 
         Args:
             organization: A name: of an account, an organization or an agent. Accounts and organizations
@@ -1540,7 +1562,9 @@ class Documents:
         Deletes up to 2,048 documents. Each document is deleted on its own: a document that does not
         exist or whose precondition fails is not deleted, the others are, and the result of each
         document
-        says which happened. Retrying with the same Idempotency-Key returns the same results.
+        says which happened. Retrying with the same Idempotency-Key returns the same results. The body
+        is
+        at most 128 MiB; a larger one is refused with 413 `request_too_large`.
 
         Args:
             organization: A name: of an account, an organization or an agent. Accounts and organizations
@@ -1867,8 +1891,9 @@ class APIKeys:
                 case it was created with, and any spelling that differs only in case refers to it; nothing
                 else in the same namespace can take such a spelling.
             indexes: The indexes a key reaches, by name, in the key's one organization. Omitted for
-                every index of its organizations, including indexes created later. A request names at least
-                one; a key's list is empty once every index it named is deleted.
+                every index of its organizations, including indexes created later. An empty list reaches no
+                index. A request may send one, and a list becomes empty once every index it named is
+                deleted.
 
         Returns:
             APIKeyCreated
@@ -2027,7 +2052,8 @@ class Account:
 
         Reports whether an account can register this username now. Accounts and organizations share one
         namespace, so a name either one holds, in any case, is taken. The answer can change before the
-        name is registered.
+        name is registered. After too many checks from one address, this answers 429 with Retry-After:
+        wait that long and retry, or let registration decide.
 
         Args:
             name: A name: of an account, an organization or an agent. Accounts and organizations share
@@ -2058,8 +2084,10 @@ class Account:
 
         Signs in with a username or email address and a password, and starts a browser session: the
         response sets the session cookie and returns, in X-Csrf-Token, the token every state change made
-        with that cookie must send. A 401 means the credentials were not accepted. Programs authenticate
-        with an API key instead.
+        with that cookie must send. A 401 means the credentials were not accepted. After too many
+        refused attempts for one account or from one address, sign-in answers 429 with Retry-After, even
+        with the right password: wait that long and retry. Programs authenticate with an API key
+        instead.
 
         Args:
             identifier: A username or an email address, matched case-insensitively.
@@ -2189,7 +2217,9 @@ class DeviceLogin:
         Show the user `user_code` and send them to `verification_uri` (or `verification_uri_complete`)
         to approve it in a signed-in browser, then poll for the API key with `device_code`. The
         authorization expires after `expires_in` seconds. A device may ask for a new secret of an agent
-        instead of an API key, with `agent_secret` and none of the key's fields.
+        instead of an API key, with `agent_secret` and none of the key's fields. After too many
+        authorizations are started from one address, this answers 429 with Retry-After: wait that long
+        and retry.
 
         Args:
             agent_secret: A new secret of an agent, which a device asks for instead of an API key.
@@ -2204,8 +2234,9 @@ class DeviceLogin:
                 case it was created with, and any spelling that differs only in case refers to it; nothing
                 else in the same namespace can take such a spelling.
             indexes: The indexes a key reaches, by name, in the key's one organization. Omitted for
-                every index of its organizations, including indexes created later. A request names at least
-                one; a key's list is empty once every index it named is deleted.
+                every index of its organizations, including indexes created later. An empty list reaches no
+                index. A request may send one, and a list becomes empty once every index it named is
+                deleted.
             permissions: The permissions a key carries, each named once. Each one of ``"search"``,
                 ``"read"``, ``"write"``, ``"create_index"``, ``"manage_index"``, ``"manage_members"``,
                 ``"manage_organization"``, ``"manage_agents"``, ``"read_usage"``.
@@ -2539,8 +2570,9 @@ class Agents:
                 ``"manage_members"``, ``"manage_organization"``, ``"manage_agents"``, ``"read_usage"``.
             description: What the agent is for, at most 1,024 characters.
             indexes: The indexes a key reaches, by name, in the key's one organization. Omitted for
-                every index of its organizations, including indexes created later. A request names at least
-                one; a key's list is empty once every index it named is deleted.
+                every index of its organizations, including indexes created later. An empty list reaches no
+                index. A request may send one, and a list becomes empty once every index it named is
+                deleted.
 
         Returns:
             Agent
@@ -2971,6 +3003,7 @@ class _IndexClient:
             | TaggedTimestampMetadataValue,
         ]
         | None = None,
+        search_from: Literal["start", "frontmatter"] | None = None,
         idempotency_key: str | None = None,
         if_match: str | None = None,
         if_none_match: Literal["*"] | None = None,
@@ -2988,6 +3021,16 @@ class _IndexClient:
             content: The document bytes, at most 1 GiB. Valid UTF-8 of at most 100 MiB is searchable;
                 other content is stored without being searchable.
             metadata: Document metadata as a request sends it. Values are plain or tagged.
+            search_from: Where a search starts matching the document. `start` (the default) searches
+                every line.
+                `frontmatter` starts after a leading frontmatter block: a first line of `---` and a closing
+                line of
+                `---` or `...`, ending within the first 64 KiB and followed by at least one more line. A
+                document
+                without such a block is searched whole. The document is stored and returned unchanged, and
+                results
+                report its own line numbers; the lines before the start never match. Optional.
+                 One of ``"start"``, ``"frontmatter"``.
             idempotency_key:
             if_match:
             if_none_match: One of ``"*"``.
@@ -3013,6 +3056,8 @@ class _IndexClient:
         fields["content"] = content
         if metadata is not None:
             fields["metadata"] = _model(Metadata, metadata)
+        if search_from is not None:
+            fields["search_from"] = SearchFrom(search_from)
         kwargs["body"] = PutDocumentForm(**fields)
 
         response = put_document.sync_detailed(**kwargs)
@@ -3073,7 +3118,15 @@ class _IndexClient:
         single-document endpoint. The body may be sent with `Content-Encoding: gzip`; the service
         decodes it
         before applying the limits below, and answers any other content encoding with 415
-        `unsupported_content_encoding`.
+        `unsupported_content_encoding`. The body, after decoding, is at most 128 MiB; a larger one is
+        refused with 413 `request_too_large`. More than 2,048 documents, 16 MiB of combined content, or
+        one
+        line over 64 MiB is refused with 413 `batch_too_large`.
+        A document the service refuses, such as one whose metadata is over its limits, fails the whole
+        batch
+        before any document is stored: the 400 names that document in an `invalid_document` detail, and
+        the
+        client fixes it and sends the batch again.
 
         Args:
             idempotency_key:
@@ -3106,7 +3159,9 @@ class _IndexClient:
         Deletes up to 2,048 documents. Each document is deleted on its own: a document that does not
         exist or whose precondition fails is not deleted, the others are, and the result of each
         document
-        says which happened. Retrying with the same Idempotency-Key returns the same results.
+        says which happened. Retrying with the same Idempotency-Key returns the same results. The body
+        is
+        at most 128 MiB; a larger one is refused with 413 `request_too_large`.
 
         Args:
             objects: The documents to delete, 1 to 2,048.
@@ -4280,6 +4335,7 @@ class AsyncDocuments:
             | TaggedTimestampMetadataValue,
         ]
         | None = None,
+        search_from: Literal["start", "frontmatter"] | None = None,
         idempotency_key: str | None = None,
         if_match: str | None = None,
         if_none_match: Literal["*"] | None = None,
@@ -4304,6 +4360,16 @@ class AsyncDocuments:
             content: The document bytes, at most 1 GiB. Valid UTF-8 of at most 100 MiB is searchable;
                 other content is stored without being searchable.
             metadata: Document metadata as a request sends it. Values are plain or tagged.
+            search_from: Where a search starts matching the document. `start` (the default) searches
+                every line.
+                `frontmatter` starts after a leading frontmatter block: a first line of `---` and a closing
+                line of
+                `---` or `...`, ending within the first 64 KiB and followed by at least one more line. A
+                document
+                without such a block is searched whole. The document is stored and returned unchanged, and
+                results
+                report its own line numbers; the lines before the start never match. Optional.
+                 One of ``"start"``, ``"frontmatter"``.
             idempotency_key:
             if_match:
             if_none_match: One of ``"*"``.
@@ -4329,6 +4395,8 @@ class AsyncDocuments:
         fields["content"] = content
         if metadata is not None:
             fields["metadata"] = _model(Metadata, metadata)
+        if search_from is not None:
+            fields["search_from"] = SearchFrom(search_from)
         kwargs["body"] = PutDocumentForm(**fields)
 
         response = await put_document.asyncio_detailed(**kwargs)
@@ -4442,7 +4510,15 @@ class AsyncDocuments:
         single-document endpoint. The body may be sent with `Content-Encoding: gzip`; the service
         decodes it
         before applying the limits below, and answers any other content encoding with 415
-        `unsupported_content_encoding`.
+        `unsupported_content_encoding`. The body, after decoding, is at most 128 MiB; a larger one is
+        refused with 413 `request_too_large`. More than 2,048 documents, 16 MiB of combined content, or
+        one
+        line over 64 MiB is refused with 413 `batch_too_large`.
+        A document the service refuses, such as one whose metadata is over its limits, fails the whole
+        batch
+        before any document is stored: the 400 names that document in an `invalid_document` detail, and
+        the
+        client fixes it and sends the batch again.
 
         Args:
             organization: A name: of an account, an organization or an agent. Accounts and organizations
@@ -4484,7 +4560,9 @@ class AsyncDocuments:
         Deletes up to 2,048 documents. Each document is deleted on its own: a document that does not
         exist or whose precondition fails is not deleted, the others are, and the result of each
         document
-        says which happened. Retrying with the same Idempotency-Key returns the same results.
+        says which happened. Retrying with the same Idempotency-Key returns the same results. The body
+        is
+        at most 128 MiB; a larger one is refused with 413 `request_too_large`.
 
         Args:
             organization: A name: of an account, an organization or an agent. Accounts and organizations
@@ -4811,8 +4889,9 @@ class AsyncAPIKeys:
                 case it was created with, and any spelling that differs only in case refers to it; nothing
                 else in the same namespace can take such a spelling.
             indexes: The indexes a key reaches, by name, in the key's one organization. Omitted for
-                every index of its organizations, including indexes created later. A request names at least
-                one; a key's list is empty once every index it named is deleted.
+                every index of its organizations, including indexes created later. An empty list reaches no
+                index. A request may send one, and a list becomes empty once every index it named is
+                deleted.
 
         Returns:
             APIKeyCreated
@@ -4971,7 +5050,8 @@ class AsyncAccount:
 
         Reports whether an account can register this username now. Accounts and organizations share one
         namespace, so a name either one holds, in any case, is taken. The answer can change before the
-        name is registered.
+        name is registered. After too many checks from one address, this answers 429 with Retry-After:
+        wait that long and retry, or let registration decide.
 
         Args:
             name: A name: of an account, an organization or an agent. Accounts and organizations share
@@ -5002,8 +5082,10 @@ class AsyncAccount:
 
         Signs in with a username or email address and a password, and starts a browser session: the
         response sets the session cookie and returns, in X-Csrf-Token, the token every state change made
-        with that cookie must send. A 401 means the credentials were not accepted. Programs authenticate
-        with an API key instead.
+        with that cookie must send. A 401 means the credentials were not accepted. After too many
+        refused attempts for one account or from one address, sign-in answers 429 with Retry-After, even
+        with the right password: wait that long and retry. Programs authenticate with an API key
+        instead.
 
         Args:
             identifier: A username or an email address, matched case-insensitively.
@@ -5133,7 +5215,9 @@ class AsyncDeviceLogin:
         Show the user `user_code` and send them to `verification_uri` (or `verification_uri_complete`)
         to approve it in a signed-in browser, then poll for the API key with `device_code`. The
         authorization expires after `expires_in` seconds. A device may ask for a new secret of an agent
-        instead of an API key, with `agent_secret` and none of the key's fields.
+        instead of an API key, with `agent_secret` and none of the key's fields. After too many
+        authorizations are started from one address, this answers 429 with Retry-After: wait that long
+        and retry.
 
         Args:
             agent_secret: A new secret of an agent, which a device asks for instead of an API key.
@@ -5148,8 +5232,9 @@ class AsyncDeviceLogin:
                 case it was created with, and any spelling that differs only in case refers to it; nothing
                 else in the same namespace can take such a spelling.
             indexes: The indexes a key reaches, by name, in the key's one organization. Omitted for
-                every index of its organizations, including indexes created later. A request names at least
-                one; a key's list is empty once every index it named is deleted.
+                every index of its organizations, including indexes created later. An empty list reaches no
+                index. A request may send one, and a list becomes empty once every index it named is
+                deleted.
             permissions: The permissions a key carries, each named once. Each one of ``"search"``,
                 ``"read"``, ``"write"``, ``"create_index"``, ``"manage_index"``, ``"manage_members"``,
                 ``"manage_organization"``, ``"manage_agents"``, ``"read_usage"``.
@@ -5483,8 +5568,9 @@ class AsyncAgents:
                 ``"manage_members"``, ``"manage_organization"``, ``"manage_agents"``, ``"read_usage"``.
             description: What the agent is for, at most 1,024 characters.
             indexes: The indexes a key reaches, by name, in the key's one organization. Omitted for
-                every index of its organizations, including indexes created later. A request names at least
-                one; a key's list is empty once every index it named is deleted.
+                every index of its organizations, including indexes created later. An empty list reaches no
+                index. A request may send one, and a list becomes empty once every index it named is
+                deleted.
 
         Returns:
             Agent
@@ -5915,6 +6001,7 @@ class _AsyncIndexClient:
             | TaggedTimestampMetadataValue,
         ]
         | None = None,
+        search_from: Literal["start", "frontmatter"] | None = None,
         idempotency_key: str | None = None,
         if_match: str | None = None,
         if_none_match: Literal["*"] | None = None,
@@ -5932,6 +6019,16 @@ class _AsyncIndexClient:
             content: The document bytes, at most 1 GiB. Valid UTF-8 of at most 100 MiB is searchable;
                 other content is stored without being searchable.
             metadata: Document metadata as a request sends it. Values are plain or tagged.
+            search_from: Where a search starts matching the document. `start` (the default) searches
+                every line.
+                `frontmatter` starts after a leading frontmatter block: a first line of `---` and a closing
+                line of
+                `---` or `...`, ending within the first 64 KiB and followed by at least one more line. A
+                document
+                without such a block is searched whole. The document is stored and returned unchanged, and
+                results
+                report its own line numbers; the lines before the start never match. Optional.
+                 One of ``"start"``, ``"frontmatter"``.
             idempotency_key:
             if_match:
             if_none_match: One of ``"*"``.
@@ -5957,6 +6054,8 @@ class _AsyncIndexClient:
         fields["content"] = content
         if metadata is not None:
             fields["metadata"] = _model(Metadata, metadata)
+        if search_from is not None:
+            fields["search_from"] = SearchFrom(search_from)
         kwargs["body"] = PutDocumentForm(**fields)
 
         response = await put_document.asyncio_detailed(**kwargs)
@@ -6017,7 +6116,15 @@ class _AsyncIndexClient:
         single-document endpoint. The body may be sent with `Content-Encoding: gzip`; the service
         decodes it
         before applying the limits below, and answers any other content encoding with 415
-        `unsupported_content_encoding`.
+        `unsupported_content_encoding`. The body, after decoding, is at most 128 MiB; a larger one is
+        refused with 413 `request_too_large`. More than 2,048 documents, 16 MiB of combined content, or
+        one
+        line over 64 MiB is refused with 413 `batch_too_large`.
+        A document the service refuses, such as one whose metadata is over its limits, fails the whole
+        batch
+        before any document is stored: the 400 names that document in an `invalid_document` detail, and
+        the
+        client fixes it and sends the batch again.
 
         Args:
             idempotency_key:
@@ -6050,7 +6157,9 @@ class _AsyncIndexClient:
         Deletes up to 2,048 documents. Each document is deleted on its own: a document that does not
         exist or whose precondition fails is not deleted, the others are, and the result of each
         document
-        says which happened. Retrying with the same Idempotency-Key returns the same results.
+        says which happened. Retrying with the same Idempotency-Key returns the same results. The body
+        is
+        at most 128 MiB; a larger one is refused with 413 `request_too_large`.
 
         Args:
             objects: The documents to delete, 1 to 2,048.
