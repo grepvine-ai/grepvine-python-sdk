@@ -68,6 +68,8 @@ def sync_detailed(
 
      Reports what a pending invitation offers, so the registration form can show it. The token travels in
     the body, never in the URL. An invitation that was used, withdrawn or has expired is not found.
+    After too many invitations from one address are not found, this answers 429 with Retry-After: wait
+    that long and retry.
 
     Args:
         body (InvitationCheckRequest): The invitation to look up.
@@ -100,6 +102,8 @@ def sync(
 
      Reports what a pending invitation offers, so the registration form can show it. The token travels in
     the body, never in the URL. An invitation that was used, withdrawn or has expired is not found.
+    After too many invitations from one address are not found, this answers 429 with Retry-After: wait
+    that long and retry.
 
     Args:
         body (InvitationCheckRequest): The invitation to look up.
@@ -127,6 +131,8 @@ async def asyncio_detailed(
 
      Reports what a pending invitation offers, so the registration form can show it. The token travels in
     the body, never in the URL. An invitation that was used, withdrawn or has expired is not found.
+    After too many invitations from one address are not found, this answers 429 with Retry-After: wait
+    that long and retry.
 
     Args:
         body (InvitationCheckRequest): The invitation to look up.
@@ -157,6 +163,8 @@ async def asyncio(
 
      Reports what a pending invitation offers, so the registration form can show it. The token travels in
     the body, never in the URL. An invitation that was used, withdrawn or has expired is not found.
+    After too many invitations from one address are not found, this answers 429 with Retry-After: wait
+    that long and retry.
 
     Args:
         body (InvitationCheckRequest): The invitation to look up.

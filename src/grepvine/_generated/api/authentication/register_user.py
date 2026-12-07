@@ -76,7 +76,8 @@ def sync_detailed(
     `invitation_required` when registration is by invitation and the request carries none, and code
     `invitation_invalid` when the invitation it carries was already used, was withdrawn or has expired.
     A valid invitation is accepted with the registration, and the account joins the organization it
-    names, if any.
+    names, if any. After too many refused invitations from one address, this answers 429 with Retry-
+    After: wait that long and retry.
 
     Args:
         body (RegisterRequest): A new local account.
@@ -112,7 +113,8 @@ def sync(
     `invitation_required` when registration is by invitation and the request carries none, and code
     `invitation_invalid` when the invitation it carries was already used, was withdrawn or has expired.
     A valid invitation is accepted with the registration, and the account joins the organization it
-    names, if any.
+    names, if any. After too many refused invitations from one address, this answers 429 with Retry-
+    After: wait that long and retry.
 
     Args:
         body (RegisterRequest): A new local account.
@@ -143,7 +145,8 @@ async def asyncio_detailed(
     `invitation_required` when registration is by invitation and the request carries none, and code
     `invitation_invalid` when the invitation it carries was already used, was withdrawn or has expired.
     A valid invitation is accepted with the registration, and the account joins the organization it
-    names, if any.
+    names, if any. After too many refused invitations from one address, this answers 429 with Retry-
+    After: wait that long and retry.
 
     Args:
         body (RegisterRequest): A new local account.
@@ -177,7 +180,8 @@ async def asyncio(
     `invitation_required` when registration is by invitation and the request carries none, and code
     `invitation_invalid` when the invitation it carries was already used, was withdrawn or has expired.
     A valid invitation is accepted with the registration, and the account joins the organization it
-    names, if any.
+    names, if any. After too many refused invitations from one address, this answers 429 with Retry-
+    After: wait that long and retry.
 
     Args:
         body (RegisterRequest): A new local account.

@@ -1964,7 +1964,8 @@ class Account:
         `invitation_required` when registration is by invitation and the request carries none, and code
         `invitation_invalid` when the invitation it carries was already used, was withdrawn or has
         expired. A valid invitation is accepted with the registration, and the account joins the
-        organization it names, if any.
+        organization it names, if any. After too many refused invitations from one address, this answers
+        429 with Retry-After: wait that long and retry.
 
         Args:
             name: A name: of an account, an organization or an agent. Accounts and organizations share
@@ -2024,7 +2025,8 @@ class Account:
 
         Reports what a pending invitation offers, so the registration form can show it. The token
         travels in the body, never in the URL. An invitation that was used, withdrawn or has expired is
-        not found.
+        not found. After too many invitations from one address are not found, this answers 429 with
+        Retry-After: wait that long and retry.
 
         Args:
             token: The token from the invitation link.
@@ -4962,7 +4964,8 @@ class AsyncAccount:
         `invitation_required` when registration is by invitation and the request carries none, and code
         `invitation_invalid` when the invitation it carries was already used, was withdrawn or has
         expired. A valid invitation is accepted with the registration, and the account joins the
-        organization it names, if any.
+        organization it names, if any. After too many refused invitations from one address, this answers
+        429 with Retry-After: wait that long and retry.
 
         Args:
             name: A name: of an account, an organization or an agent. Accounts and organizations share
@@ -5022,7 +5025,8 @@ class AsyncAccount:
 
         Reports what a pending invitation offers, so the registration form can show it. The token
         travels in the body, never in the URL. An invitation that was used, withdrawn or has expired is
-        not found.
+        not found. After too many invitations from one address are not found, this answers 429 with
+        Retry-After: wait that long and retry.
 
         Args:
             token: The token from the invitation link.
