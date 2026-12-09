@@ -149,6 +149,81 @@ async def achunks() -> AsyncIterator[bytes]:
     yield b"once"
 
 
+def once() -> Iterator[bytes]:
+    yield b"once"
+
+
+async def test_an_exchange_for_streamed_content_is_retried(kind: str) -> None:
+    # The exchange sends none of the stream, so it is retried like any request.
+    agent = Agent()
+    agent.exchanges = [error(503, "unavailable")]
+    agent.answers = [httpx.Response(200, json={"key": "a.txt", "revision": "r1"})]
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        content = once() if kind == "sync" else achunks()
+        result = await fx.run(fx.client.index("acme/docs").put("a.txt", content))
+    assert result.revision == "r1"
+    assert agent.tokens == 1
+    assert agent.bearers() == ["Bearer gvt_1"]
+
+
+async def test_a_request_with_its_own_auth_keeps_it(kind: str) -> None:
+    # A request sent through ``client.http`` with its own credentials is neither signed with
+    # the agent token nor sent again when it is refused.
+    agent = Agent()
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await fx.run(fx.client.http.get("/organizations/acme/indexes/docs", auth=("u", "p")))
+        agent.answers = [error(401, "unauthenticated")]
+        with pytest.raises(grepvine.AuthenticationError):
+            await fx.run(fx.client.http.get("/organizations/acme/indexes/docs", auth=("u", "p")))
+    assert agent.tokens == 0
+    assert agent.bearers() == [httpx.BasicAuth("u", "p")._auth_header] * 2
+
+
+async def test_a_resend_is_not_counted_as_an_attempt(kind: str) -> None:
+    # Refused, then two 503s: the default three attempts still reach the answer.
+    agent = Agent()
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        agent.answers = [error(401, "unauthenticated"), *[error(503, "unavailable")] * 2]
+        await get(fx)
+    assert agent.tokens == 2
+    assert agent.bearers() == ["Bearer gvt_1"] * 2 + ["Bearer gvt_2"] * 3
+
+
+async def test_threads_renewing_before_an_attempt_share_one_exchange(clock: Clock) -> None:
+    # Requests signed before the token fell due renew before their next attempt; the check
+    # repeated under the lock makes them share one exchange.
+    agent = Agent()
+    async with connect("sync", agent.service, api_key=None, agent_secret=SECRET) as fx:
+        fx.client.indexes.get("acme", "docs")
+        auth = fx.client.http.auth
+        clock.now += 720
+        exchanges: list[httpx.Request] = []
+
+        def send(request: httpx.Request) -> httpx.Response:
+            exchanges.append(request)
+            time.sleep(0.05)
+            body = {"access_token": "gvt_2", "token_type": "Bearer", "expires_in": 900}
+            return httpx.Response(200, json=body, request=request)
+
+        requests = [
+            httpx.Request(
+                "GET",
+                "https://api.grepvine.ai/v1/organizations/acme/indexes/docs",
+                headers={"Authorization": "Bearer gvt_1"},
+                extensions={grepvine._client._SIGNED: True},
+            )
+            for _ in range(8)
+        ]
+        threads = [threading.Thread(target=auth.renew, args=(r, send)) for r in requests]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    assert len(exchanges) == 1
+    assert [r.headers["Authorization"] for r in requests] == ["Bearer gvt_2"] * 8
+
+
 async def test_a_retry_after_waiting_renews_the_token(kind: str, clock: Clock) -> None:
     # Signed a second before renewal, then told twice to wait 30 seconds: the token falls due
     # while the request waits, so the retry is signed again with a new one.

@@ -32,6 +32,9 @@ from grepvine.errors import APIError, ConfigurationError, map_error
 DEFAULT_TIMEOUT: Final = 60.0
 # An agent token is renewed this many seconds before it expires.
 RENEW_BEFORE: Final = 180.0
+# Marks a request signed with the agent token: only those are signed again before each attempt
+# and sent once more after a refusal. A request sent with its own ``auth`` keeps it.
+_SIGNED: Final = "grepvine_agent_token"
 __all__ = ["AsyncClient", "Client", "default_client", "index", "set_default_client"]
 
 
@@ -92,8 +95,9 @@ class _AgentToken(httpx.Auth):
         already replaced it, so that concurrent refusals lead to one exchange. Returns whether
         the request was signed with a token, and so may be sent again with a new one."""
         bearer = request.headers.get("authorization")
-        if bearer is None:
+        if bearer is None or not request.extensions.get(_SIGNED):
             return False
+        # Never held across an await, so the asynchronous client may take it too.
         with self._lock:
             token, _ = self._current
             if bearer == f"Bearer {token}":
@@ -107,7 +111,7 @@ class _AgentToken(httpx.Auth):
             self._url,
             data=form,
             headers=self._headers,
-            extensions={"timeout": self._timeout},
+            extensions={"timeout": self._timeout, _retry.EXCHANGE: True},
         )
 
     def _keep(self, answer: httpx.Response) -> str:
@@ -139,7 +143,7 @@ class _AgentToken(httpx.Auth):
     ) -> None:
         """Before an attempt to send a signed request: exchange the secret again with ``send``
         when the token is due for renewal, and sign the request with the current token."""
-        if "authorization" not in request.headers:
+        if not request.extensions.get(_SIGNED):
             return  # The exchange itself, or a request this client does not sign.
         if (token := self._fresh()) is None:
             with self._lock:
@@ -153,7 +157,7 @@ class _AgentToken(httpx.Auth):
         self, request: httpx.Request, send: Callable[[httpx.Request], Awaitable[httpx.Response]]
     ) -> None:
         """`renew` for the asynchronous client."""
-        if "authorization" not in request.headers:
+        if not request.extensions.get(_SIGNED):
             return
         if (token := self._fresh()) is None:
             async with self._async_lock:
@@ -171,6 +175,7 @@ class _AgentToken(httpx.Auth):
                     answer.read()
                     token = self._keep(answer)
         request.headers["Authorization"] = f"Bearer {token}"
+        request.extensions[_SIGNED] = True
         yield request
 
     async def async_auth_flow(
@@ -183,6 +188,7 @@ class _AgentToken(httpx.Auth):
                     await answer.aread()
                     token = self._keep(answer)
         request.headers["Authorization"] = f"Bearer {token}"
+        request.extensions[_SIGNED] = True
         yield request
 
 

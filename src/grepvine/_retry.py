@@ -24,6 +24,9 @@ monotonic = time.monotonic
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # Set while a request sends content read from a stream that cannot be read again.
 _one_way: ContextVar[bool] = ContextVar("grepvine_one_way", default=False)
+# Marks a token exchange: it is retried like any request even while one-way content waits for
+# it, since the exchange sends none of that content.
+EXCHANGE = "grepvine_exchange"
 ONE_WAY_FAILED = (
     "the content was read from a stream and cannot be sent again; call put again, or pass "
     "bytes, a Path or a seekable file so that a failed attempt can be retried"
@@ -86,7 +89,7 @@ class _Attempts:
         self.attempt = 1
         self.throttled = 0.0
         self.resent = False
-        self.one_way = _one_way.get()
+        self.one_way = _one_way.get() and not request.extensions.get(EXCHANGE)
         # Every write carries an idempotency key, and every attempt carries the same one.
         if request.method not in _SAFE_METHODS and "idempotency-key" not in request.headers:
             request.headers["Idempotency-Key"] = uuid.uuid4().hex
