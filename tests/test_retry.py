@@ -214,3 +214,16 @@ async def test_a_file_that_cannot_rewind_is_sent_once(fx: Flavor, service: Servi
     with pytest.raises(grepvine.ServerError):
         await fx.run(fx.client.http.post("/write", files=upload))
     assert len(service.requests) == 1
+
+
+async def test_a_redirect_url_with_credentials_does_not_replace_them(
+    fx: Flavor, service: Service
+) -> None:
+    # A user name and password in a redirect's URL are not used: the next hop to the same
+    # origin keeps the client's own Authorization.
+    service.reply(
+        httpx.Response(302, headers={"Location": "https://u:p@api.grepvine.ai/v1/target"}),
+        ok(),
+    )
+    await fx.run(fx.client.http.get("/start", follow_redirects=True))
+    assert [r.headers.get("Authorization") for r in service.requests] == ["Bearer gvk_test"] * 2

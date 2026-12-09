@@ -114,11 +114,16 @@ authentication: every attempt goes through httpx's `send`, so the auth step
 runs again and an agent token is set as the attempt is sent. A retried
 request is the same request, idempotency key included. `send` follows
 redirects one hop at a time and retries a failed hop on its own, so a write
-answered with a redirect is never sent again. It retries only errors a
+answered with a redirect is never sent again. Like httpx, it keeps the
+client's auth only while the chain stays on the service's origin; once a hop
+leaves it, every later hop goes with no auth at all (`_redirected_auth`), so
+neither the token nor a user name and password in a `Location` is sent. It retries only errors a
 transport raised: `_network` wraps each transport to mark them, so the same
 error raised by an event hook stops the request. Content is sent again only
 when httpx can read it again (`_retry.replayable`): bytes, a form or JSON, a
-list of chunks, or multipart files that can seek back to their start;
+list of chunks, multipart files that can seek back to their start, or a file
+given as content that can seek, which `_retry.rewind` returns to where it
+started before each send, as requests and botocore do;
 anything else, such as `put`'s stream (marked with the `_retry.ONE_WAY`
 extension for its message), an iterator or a stream of the caller's own, is
 sent once: `send` returns its answer or raises its failure. The agent token's

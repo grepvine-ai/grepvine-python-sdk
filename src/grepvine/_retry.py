@@ -25,6 +25,8 @@ _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # Marks a request whose content put reads from a stream: a failure of it says to call put again.
 ONE_WAY = "grepvine_one_way"
 _FROM_TRANSPORT = "_grepvine_from_transport"
+# Where a file given as content started, recorded before the request is first sent.
+_BODY_START = "grepvine_body_start"
 ONE_WAY_FAILED = (
     "the content was read from a stream and cannot be sent again; call put again, or pass "
     "bytes, a Path or a seekable file so that a failed attempt can be retried"
@@ -57,16 +59,21 @@ def _rewindable(file: object) -> bool:
 
 
 def _replayable_stream(stream: object) -> bool:
-    """Whether httpx can send this content again: bytes, a form or JSON, a list of chunks, or
-    a multipart upload of files that can seek back to their start. Anything else, such as an
-    iterator, a file read in chunks or a stream of the caller's own, is sent once."""
+    """Whether httpx can send this content again: bytes, a form or JSON, a list of chunks, a
+    file that can seek, which is rewound before each send as requests and botocore do, or a
+    multipart upload of files that can seek back to their start. Anything else, such as an
+    iterator, a file that cannot seek or a stream of the caller's own, is sent once."""
     if isinstance(stream, httpx.ByteStream):
         return True
     if isinstance(stream, IteratorByteStream):
         chunks = stream._stream
+        if hasattr(chunks, "read"):  # httpx reads it from where it is, and never rewinds it
+            return _start(chunks) is not None
         return iter(chunks) is not chunks
     if isinstance(stream, AsyncIteratorByteStream):
         achunks = stream._stream
+        if hasattr(achunks, "aread"):  # an async file: its seek is a coroutine
+            return False
         return achunks.__aiter__() is not achunks
     if isinstance(stream, MultipartStream):
         return all(
@@ -78,10 +85,33 @@ def _replayable_stream(stream: object) -> bool:
     return False
 
 
+def _start(file: object) -> int | None:
+    """Where a file given as content starts, or None when it cannot seek back there."""
+    seekable = getattr(file, "seekable", None)
+    try:
+        if callable(seekable) and seekable():
+            return int(file.tell())  # type: ignore[attr-defined]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
 def replayable(request: httpx.Request) -> bool:
     """Whether the request's content can be sent again. Decided before the request is first
-    sent: a transport may buffer content it reads."""
+    sent: a transport may buffer content it reads. A file's starting position is recorded then,
+    for `rewind`."""
+    if _BODY_START not in request.extensions:
+        chunks = getattr(request.stream, "_stream", None)
+        is_file = isinstance(request.stream, IteratorByteStream) and hasattr(chunks, "read")
+        request.extensions[_BODY_START] = _start(chunks) if is_file else None
     return _replayable_stream(request.stream)
+
+
+def rewind(request: httpx.Request) -> None:
+    """Seek a file given as content back to where it started, before it is sent again."""
+    start = request.extensions.get(_BODY_START)
+    if start is not None and isinstance(request.stream, IteratorByteStream):
+        request.stream._stream.seek(start)  # type: ignore[attr-defined]
 
 
 def mark_transport_error(exc: httpx.TransportError) -> None:

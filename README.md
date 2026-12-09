@@ -585,7 +585,8 @@ read again; a second refusal of a new token raises `AuthenticationError`. Thread
 client wait for one exchange, whose attempts have the client's `timeout` and
 are retried like any other request. The token is sent only to the service, and the secret only to its
 token endpoint: a request to another host, or redirected to one, goes without
-them.
+them, and so does every later hop of that redirect, even one back to the
+service.
 A secret that is not valid, revoked or expired, or that belongs to a disabled
 agent, raises `AuthenticationError` with code `"invalid_client"`.
 

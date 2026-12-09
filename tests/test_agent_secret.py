@@ -45,13 +45,15 @@ class Agent:
         # Seconds to wait before answering each next index request, in arrival order.
         self.delays: list[float] = []
         self.lifetime = 900
-        # Requests that reached another origin, which refuses them all.
+        # Requests that reached another origin, which refuses them all, or answers with
+        # ``elsewhere_answer`` when set.
         self.elsewhere: list[httpx.Request] = []
+        self.elsewhere_answer: httpx.Response | None = None
 
     def route(self, request: httpx.Request) -> httpx.Response:
         if request.url.host != "api.grepvine.ai":
             self.elsewhere.append(request)
-            return error(401, "unauthenticated")
+            return self.elsewhere_answer or error(401, "unauthenticated")
         if request.url.path == "/v1/moved":
             return httpx.Response(307, headers={"Location": "https://elsewhere.example/moved"})
         if request.url.path == "/oauth/token":
@@ -474,6 +476,59 @@ async def test_a_refusal_after_a_redirect_resends_that_hop_only(kind: str) -> No
     assert [r.method for r in data] == ["GET", "POST", "GET", "GET"]
     assert agent.bearers() == ["Bearer gvt_1"] * 3 + ["Bearer gvt_2"]
     assert [r.status_code for r in response.history] == [303]
+
+
+async def test_a_redirect_back_from_another_origin_is_not_signed(kind: str) -> None:
+    # Another host points the request back at the service: that hop goes without the token.
+    agent = Agent()
+    back = "https://api.grepvine.ai/v1/organizations/acme/indexes/docs"
+    agent.elsewhere_answer = httpx.Response(307, headers={"Location": back})
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        with pytest.raises(grepvine.AuthenticationError):
+            await fx.run(
+                fx.client.http.get("https://elsewhere.example/back", follow_redirects=True)
+            )
+    assert [r.headers.get("Authorization") for r in agent.elsewhere] == [None]
+    assert agent.bearers() == ["Bearer gvt_1", None]
+
+
+class _Body:
+    """Content with read() and an __iter__ that starts afresh: httpx reads it, and never
+    rewinds it, so it can be sent once only."""
+
+    def __init__(self, data: bytes) -> None:
+        self._chunks = iter([data])
+
+    def read(self, size: int = -1) -> bytes:
+        return next(self._chunks, b"")
+
+    def __iter__(self) -> Iterator[bytes]:
+        return iter([self.read()])
+
+
+def test_a_file_given_as_content_is_rewound_or_sent_once() -> None:
+    # A seekable file is rewound before it is sent again, after a 503 and after a refusal, as
+    # requests and botocore do; content read once is sent once.
+    agent = Agent()
+    path = "/organizations/acme/indexes/docs"
+    with grepvine.Client(
+        agent_secret=SECRET,
+        trust_env=False,
+        retry=grepvine.RetryPolicy(retry_after_jitter=0.0),
+        transport=httpx.MockTransport(agent.service.handle),
+    ) as client:
+        client.indexes.get("acme", "docs")
+        agent.answers = [error(503, "unavailable")]
+        client.http.put(path, content=io.BytesIO(b"whole document"))
+        agent.refuse = "Bearer gvt_1"
+        client.http.put(path, content=io.BytesIO(b"whole document"))
+        agent.refuse = None
+        agent.answers = [error(503, "unavailable")]
+        with pytest.raises(grepvine.ServerError):
+            client.http.put(path, content=_Body(b"read once"))
+    puts = [r.content for r in agent.service.requests if r.method == "PUT"]
+    assert puts == [b"whole document"] * 4 + [b"read once"]
 
 
 async def test_a_resend_is_not_counted_as_an_attempt(kind: str) -> None:

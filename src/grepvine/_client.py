@@ -74,6 +74,8 @@ class _HTTP(httpx.Client):
     ) -> httpx.Response:
         follow = _follows(self, follow_redirects)
         history: list[httpx.Response] = []
+        origin = _origin_of(request.url)
+        stayed = True
         while True:
             response = self._hop(request, auth)
             if not follow or response.next_request is None:
@@ -84,7 +86,8 @@ class _HTTP(httpx.Client):
             if len(history) > self.max_redirects:
                 raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
             request = response.next_request
-            auth = _redirected_auth(self, auth)
+            stayed = stayed and _origin_of(request.url) == origin
+            auth = _redirected_auth(self, auth, stayed)
 
     def _hop(
         self, request: httpx.Request, auth: AuthTypes | UseClientDefault | None
@@ -92,6 +95,7 @@ class _HTTP(httpx.Client):
         """One request without following a redirect, retried."""
         attempts = _retry._Attempts(self._policy, request)
         while True:
+            _retry.rewind(request)
             try:
                 response = super().send(request, stream=True, auth=auth, follow_redirects=False)
             except httpx.TransportError as exc:
@@ -123,6 +127,8 @@ class _AsyncHTTP(httpx.AsyncClient):
     ) -> httpx.Response:
         follow = _follows(self, follow_redirects)
         history: list[httpx.Response] = []
+        origin = _origin_of(request.url)
+        stayed = True
         while True:
             response = await self._hop(request, auth)
             if not follow or response.next_request is None:
@@ -133,7 +139,8 @@ class _AsyncHTTP(httpx.AsyncClient):
             if len(history) > self.max_redirects:
                 raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
             request = response.next_request
-            auth = _redirected_auth(self, auth)
+            stayed = stayed and _origin_of(request.url) == origin
+            auth = _redirected_auth(self, auth, stayed)
 
     async def _hop(
         self, request: httpx.Request, auth: AuthTypes | UseClientDefault | None
@@ -141,6 +148,7 @@ class _AsyncHTTP(httpx.AsyncClient):
         """One request without following a redirect, retried."""
         attempts = _retry._Attempts(self._policy, request)
         while True:
+            _retry.rewind(request)
             try:
                 response = await super().send(
                     request, stream=True, auth=auth, follow_redirects=False
@@ -166,14 +174,19 @@ def _follows(
 
 
 def _redirected_auth(
-    client: httpx.Client | httpx.AsyncClient, auth: AuthTypes | UseClientDefault | None
+    client: httpx.Client | httpx.AsyncClient,
+    auth: AuthTypes | UseClientDefault | None,
+    stayed: bool,
 ) -> AuthTypes | UseClientDefault | None:
-    """The authentication of a redirect's next hop. httpx authenticates the first request only,
-    and drops the Authorization header on a redirect to another origin; the agent token signs
-    every hop, since it signs only hops to the service."""
-    if isinstance(auth, UseClientDefault) and isinstance(client.auth, _AgentToken):
+    """The authentication of a redirect's next hop. As in httpx, only the first request is
+    authenticated, and the redirect drops the Authorization header on a change of origin; a
+    user name and password in the redirect's URL are not used. The agent token signs each hop
+    too, so that a retried hop carries a token still good when it is sent, but only while the
+    whole chain has stayed on the service's origin: a hop that comes back from another host is
+    not signed."""
+    if stayed and isinstance(auth, UseClientDefault) and isinstance(client.auth, _AgentToken):
         return auth
-    return None
+    return httpx.Auth()
 
 
 class _Marking(httpx.BaseTransport):
@@ -287,12 +300,6 @@ class _AgentToken(httpx.Auth):
         token, renew_at = self._current
         return token if _retry.monotonic() < renew_at else None
 
-    def _ours(self, response: httpx.Response, token: str) -> bool:
-        """Whether a 401 refuses the token this flow sent to the service; a redirect target's
-        401 does not."""
-        sent = response.request
-        return self._at_service(sent) and sent.headers.get("authorization") == f"Bearer {token}"
-
     def _drop(self, token: str) -> bool:
         """Drop a refused token, unless another request already replaced it, so that
         concurrent refusals lead to one exchange; whether it was the current one."""
@@ -322,7 +329,10 @@ class _AgentToken(httpx.Auth):
         token, expires_in = body.get("access_token"), body.get("expires_in")
         lifetime = math.nan
         if isinstance(expires_in, int | float) and not isinstance(expires_in, bool):
-            lifetime = float(expires_in)
+            try:
+                lifetime = float(expires_in)
+            except OverflowError:
+                lifetime = math.nan
         if not isinstance(token, str) or not token or not 0 < lifetime < math.inf:
             raise APIError(
                 status_code=answer.status_code,
@@ -378,6 +388,7 @@ class _AgentToken(httpx.Auth):
             response.read()  # frees the connection before waiting for an exchange
             token = self._token()
             request.headers["Authorization"] = f"Bearer {token}"
+            _retry.rewind(request)
 
     async def async_auth_flow(
         self, request: httpx.Request
@@ -395,6 +406,7 @@ class _AgentToken(httpx.Auth):
             await response.aread()  # frees the connection before waiting for an exchange
             token = await self._atoken()
             request.headers["Authorization"] = f"Bearer {token}"
+            _retry.rewind(request)
 
 
 class _Refusals:
@@ -411,7 +423,7 @@ class _Refusals:
         send the request again. A refused token that is still the current one is replaced once;
         one that another request already replaced costs no exchange and earns one more resend.
         Any further refusal, or one of content that cannot be sent again, is the answer."""
-        if response.status_code != 401 or not auth._ours(response, token):
+        if response.status_code != 401:  # each hop is sent on its own: the 401 is to this token
             return False
         current = auth._drop(token)
         if not self.replayable or (self.resent if current else self.resent_stale):
@@ -423,8 +435,9 @@ class _Refusals:
         return True
 
 
-def _origin_of(url: httpx.URL) -> httpx.URL:
-    return url.copy_with(path="/", query=None, fragment=None)
+def _origin_of(url: httpx.URL) -> tuple[str, str, int | None]:
+    """A URL's scheme, host and port, the port filled in for http and https."""
+    return url.scheme, url.host, url.port or {"http": 80, "https": 443}.get(url.scheme)
 
 
 def _unread(exc: httpx.TransportError) -> TransportError:
