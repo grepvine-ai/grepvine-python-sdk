@@ -213,6 +213,86 @@ async def test_threads_share_one_exchange() -> None:
     assert agent.bearers() == ["Bearer gvt_1"] * 8
 
 
+def threads_get(client: grepvine.Client, count: int = 8) -> None:
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            client.indexes.get("acme", "docs")
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+
+
+async def test_threads_share_one_renewal(clock: Clock) -> None:
+    agent = Agent(delay=0.05)
+    async with connect("sync", agent.service, api_key=None, agent_secret=SECRET) as fx:
+        fx.client.indexes.get("acme", "docs")
+        clock.now += 840
+        threads_get(fx.client)
+    assert agent.tokens == 2
+    assert agent.bearers() == ["Bearer gvt_1"] + ["Bearer gvt_2"] * 8
+
+
+async def test_threads_refused_together_share_one_exchange() -> None:
+    # Every thread may be refused with the old token, before or after another one replaced
+    # it: only a refusal of the current token drops it, so the secret is exchanged once.
+    agent = Agent(delay=0.05)
+    async with connect("sync", agent.service, api_key=None, agent_secret=SECRET) as fx:
+        fx.client.indexes.get("acme", "docs")
+        agent.refuse = "Bearer gvt_1"
+        threads_get(fx.client)
+    assert agent.tokens == 2
+    assert agent.bearers().count("Bearer gvt_2") == 8
+
+
+async def test_tasks_renew_and_are_refused_together_with_one_exchange(clock: Clock) -> None:
+    agent = Agent()
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.01)
+        return agent.service.handle(request)
+
+    async with grepvine.AsyncClient(
+        agent_secret=SECRET, trust_env=False, transport=httpx.MockTransport(handle)
+    ) as client:
+        await client.indexes.get("acme", "docs")
+        clock.now += 840
+        await asyncio.gather(*(client.indexes.get("acme", "docs") for _ in range(8)))
+        agent.refuse = "Bearer gvt_2"
+        await asyncio.gather(*(client.indexes.get("acme", "docs") for _ in range(8)))
+    assert agent.tokens == 3
+    assert agent.bearers().count("Bearer gvt_3") == 8
+
+
+async def test_a_late_refusal_of_a_replaced_token_keeps_the_new_one() -> None:
+    # Both requests carry gvt_1. The fast one is refused, renews to gvt_2 and succeeds; the
+    # slow one is refused only afterwards, and must not drop gvt_2 and exchange again.
+    agent = Agent()
+    delays = iter([0.0, 0.2, 0.01])  # the first request, then the slow and the fast one
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/oauth/token":
+            await asyncio.sleep(next(delays, 0.0))
+        return agent.service.handle(request)
+
+    async with grepvine.AsyncClient(
+        agent_secret=SECRET, trust_env=False, transport=httpx.MockTransport(handle)
+    ) as client:
+        await client.indexes.get("acme", "docs")
+        agent.refuse = "Bearer gvt_1"
+        await asyncio.gather(*(client.indexes.get("acme", "docs") for _ in range(2)))
+    assert agent.tokens == 2
+    # first request; fast refused, fast resent; slow refused late, slow resent
+    assert agent.bearers() == [f"Bearer gvt_{n}" for n in (1, 1, 2, 1, 2)]
+
+
 async def test_tasks_share_one_exchange() -> None:
     agent = Agent()
 
