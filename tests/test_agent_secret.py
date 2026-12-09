@@ -813,6 +813,26 @@ async def test_a_failed_renewal_keeps_the_current_token(
     ]
 
 
+async def test_after_two_failed_renewals_the_token_is_kept_without_trying(
+    kind: str, clock: Clock
+) -> None:
+    # Two renewals in a row failed: the current token is sent without another exchange until
+    # its last minute, when one more is tried.
+    agent = Agent()
+    refused = error(401, "invalid_client", "the agent secret is not valid")
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        clock.now += 721
+        agent.exchanges = [refused, refused]
+        for _ in range(4):
+            await get(fx)
+        assert len(agent.exchange_timeouts) == 3
+        clock.now += 120  # 841: less than a minute left
+        await get(fx)
+    assert len(agent.exchange_timeouts) == 4
+    assert agent.bearers() == ["Bearer gvt_1"] * 5 + ["Bearer gvt_2"]
+
+
 async def test_a_failed_renewal_is_raised_in_the_last_minute(kind: str, clock: Clock) -> None:
     agent = Agent()
     async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:

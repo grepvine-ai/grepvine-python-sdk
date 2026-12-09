@@ -38,6 +38,10 @@ RENEW_BEFORE: Final = 180.0
 # A failed renewal leaves the current token in use while more than this many seconds of its
 # lifetime are left; with less, the request could outlive it, so the failure is raised.
 KEEP_ON_FAILURE: Final = 60.0
+# After this many renewals in a row failed, the current token is used without trying again
+# until it can no longer be kept, so that an outage of the token endpoint does not make every
+# request wait for an exchange that fails.
+RENEWAL_TRIES: Final = 2
 _log = logging.getLogger("grepvine")
 __all__ = ["AsyncClient", "Client", "default_client", "index", "set_default_client"]
 
@@ -318,6 +322,8 @@ class _AgentToken(httpx.Auth):
         # The error of the last exchange that failed: requests that waited for that exchange
         # share its outcome, instead of each repeating the exchange in turn.
         self._failed: Exception | None = None
+        # Renewals that failed in a row, since the last exchange that succeeded.
+        self._failures = 0
         self._async_lock = asyncio.Lock()
         # Guards _current, never across a request.
         self._state = threading.Lock()
@@ -326,9 +332,14 @@ class _AgentToken(httpx.Auth):
         return _origin_of(request.url) == self._origin
 
     def _fresh(self) -> str | None:
-        """The current token, or None when it is due for renewal."""
-        token, renew_at, _ = self._current
-        return token if _retry.monotonic() < renew_at else None
+        """The token to send without an exchange, or None when it is due for renewal: the
+        current one before it is due, or once RENEWAL_TRIES renewals in a row failed, while
+        it can be kept."""
+        token, renew_at, keep_until = self._current
+        now = _retry.monotonic()
+        if now < renew_at or (self._failures >= RENEWAL_TRIES and now < keep_until):
+            return token
+        return None
 
     def _after_failure(self, error: Exception, *, ran: bool) -> str:
         """The token to use after an exchange failed with ``error``: the current one while
@@ -392,6 +403,7 @@ class _AgentToken(httpx.Auth):
         renew_at = now + max(lifetime - RENEW_BEFORE, lifetime / 2)
         with self._state:
             self._current = (token, renew_at, now + lifetime - KEEP_ON_FAILURE)
+        self._failures = 0
         return token
 
     def _token(self) -> str:
@@ -413,6 +425,7 @@ class _AgentToken(httpx.Auth):
                         token = self._keep(answer)
                     except Exception as exc:
                         self._failed = exc
+                        self._failures += 1
                         return self._after_failure(exc, ran=True)
         return token
 
@@ -435,6 +448,7 @@ class _AgentToken(httpx.Auth):
                         token = self._keep(answer)
                     except Exception as exc:
                         self._failed = exc
+                        self._failures += 1
                         return self._after_failure(exc, ran=True)
         return token
 

@@ -586,7 +586,9 @@ client wait for one exchange, whose attempts have the client's `timeout` and
 are retried like any other request. When that exchange fails, they go on with
 the current token while more than a minute of its lifetime is left, and log a
 warning to the `grepvine` logger; otherwise, or for a token the service
-refused, they all raise its error. The next request exchanges again. The token is sent only to the service, and the secret only to its
+refused, they all raise its error. The next request exchanges again; after two
+renewals in a row failed, requests use the current token without trying again
+until its last minute. The token is sent only to the service, and the secret only to its
 token endpoint: a request to another host, or redirected to one, goes without
 them, and so does every later hop of that redirect, even one back to the
 service.
