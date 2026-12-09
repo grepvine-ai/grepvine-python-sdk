@@ -170,3 +170,18 @@ async def test_a_token_answer_cut_off_is_a_transport_error(kind: str, service: S
             await call(c.indexes.get("acme", "docs"))
     finally:
         await call(c.aclose() if kind == "async" else c.close())
+
+
+async def test_a_streamed_answer_is_left_unread_for_the_caller(kind: str, service: Service) -> None:
+    c = client(kind, service)
+    try:
+        if kind == "sync":
+            with c.http.stream("GET", PATH) as response:
+                assert response.status_code == 200
+                assert not response.is_stream_consumed
+        else:
+            async with c.http.stream("GET", PATH) as response:
+                assert response.status_code == 200
+                assert not response.is_stream_consumed
+    finally:
+        await call(c.aclose() if kind == "async" else c.close())

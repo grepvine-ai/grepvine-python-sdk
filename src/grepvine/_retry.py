@@ -30,14 +30,21 @@ ONE_WAY_FAILED = (
 )
 ONE_SHOT_FAILED = (
     "the content was read from a stream and cannot be sent again; send the request again, or "
-    "pass bytes or a seekable file so that a failed attempt can be retried"
+    "pass bytes, or a seekable file as a multipart upload, so that a failed attempt can be "
+    "retried"
 )
 
 
-def _seekable(file: object) -> bool:
+def _rewindable(file: object) -> bool:
+    """Whether httpx can send a multipart file again: it seeks every file that has ``seek``
+    back to its start, which works unless ``seekable()`` says it cannot."""
+    if not hasattr(file, "seek"):
+        return False
     seekable = getattr(file, "seekable", None)
+    if not callable(seekable):
+        return True
     try:
-        return bool(seekable()) if callable(seekable) else False
+        return bool(seekable())
     except (OSError, ValueError):
         return False
 
@@ -56,7 +63,7 @@ def _one_shot(stream: object) -> bool:
         return any(
             isinstance(field, FileField)
             and not isinstance(field.file, bytes | str)
-            and not _seekable(field.file)
+            and not _rewindable(field.file)
             for field in stream.fields
         )
     return False

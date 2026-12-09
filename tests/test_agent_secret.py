@@ -394,6 +394,70 @@ async def test_a_refusal_of_a_replaced_token_does_not_use_up_the_resend(kind: st
     assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_1", "Bearer gvt_x", "Bearer gvt_2"]
 
 
+class _Rewindable:
+    """A file-like object with seek but no seekable(), which httpx rewinds."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data, self._at = data, 0
+
+    def read(self, size: int = -1) -> bytes:
+        data = self._data[self._at :] if size < 0 else self._data[self._at : self._at + size]
+        self._at += len(data)
+        return data
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        self._at = offset
+        return offset
+
+
+async def test_a_file_with_seek_is_retried_in_full(kind: str) -> None:
+    agent = Agent()
+    path = "/organizations/acme/indexes/docs"
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        agent.answers = [error(503, "unavailable")]
+        upload = {"f": ("a", _Rewindable(b"rewound"))}
+        await fx.run(fx.client.http.post(path, files=upload))
+    posts = [
+        r.content
+        for r in agent.service.requests
+        if r.method == "POST" and r.url.path == f"/v1{path}"
+    ]
+    assert sum(b"rewound" in c for c in posts) == 2
+
+
+async def test_the_exchange_follows_no_redirect_on_a_client_that_does(kind: str) -> None:
+    agent = Agent()
+    moved = {"Location": "https://elsewhere.example/oauth/token"}
+    agent.exchanges = [httpx.Response(307, headers=moved)]
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        fx.client.http.follow_redirects = True
+        with pytest.raises(grepvine.APIError):
+            await get(fx)
+    assert agent.elsewhere == []
+
+
+async def test_a_refusal_of_a_replaced_token_earns_one_extra_resend_only(kind: str) -> None:
+    # Refused twice for tokens another request had already replaced: one extra resend, then
+    # the refusal is the answer.
+    agent = Agent()
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        auth = fx.client.http.auth
+
+        def replaced(name: str) -> Callable[[], httpx.Response]:
+            def answer() -> httpx.Response:
+                auth._keep(httpx.Response(200, json={"access_token": name, "expires_in": 900}))
+                return error(401, "unauthenticated")
+
+            return answer
+
+        agent.answers = [replaced("gvt_x"), replaced("gvt_y")]
+        with pytest.raises(grepvine.AuthenticationError):
+            await get(fx)
+    assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_1", "Bearer gvt_x"]
+
+
 async def test_a_resend_is_not_counted_as_an_attempt(kind: str) -> None:
     # Refused, then two 503s: the default three attempts still reach the answer.
     agent = Agent()

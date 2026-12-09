@@ -175,8 +175,9 @@ class _AgentToken(httpx.Auth):
         self._origin = _origin_of(httpx.URL(base_url))
         self._headers = headers
         self._timeout = httpx.Timeout(timeout).as_dict()
-        # The client the exchange goes through; set by the client that uses this.
-        self.http: httpx.Client | httpx.AsyncClient | None = None
+        # The client the exchange goes through: set by the client that uses this, which is
+        # an httpx.Client for sync_auth_flow and an httpx.AsyncClient for async_auth_flow.
+        self.http: Any = None
         # The token and when to renew it, replaced together so that a read without the lock
         # never pairs one token with another's renewal time.
         self._current: tuple[str, float] = ("", 0.0)
@@ -250,7 +251,6 @@ class _AgentToken(httpx.Auth):
         if (token := self._fresh()) is None:
             with self._lock:
                 if (token := self._fresh()) is None:
-                    assert isinstance(self.http, httpx.Client)
                     try:
                         answer = self.http.send(self._exchange(), auth=None, follow_redirects=False)
                     except httpx.TransportError as exc:
@@ -263,7 +263,6 @@ class _AgentToken(httpx.Auth):
         if (token := self._fresh()) is None:
             async with self._async_lock:
                 if (token := self._fresh()) is None:
-                    assert isinstance(self.http, httpx.AsyncClient)
                     try:
                         answer = await self.http.send(
                             self._exchange(), auth=None, follow_redirects=False
