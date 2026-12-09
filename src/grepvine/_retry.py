@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Protocol
 
 import httpx
 
@@ -81,8 +82,10 @@ class _Attempts:
 
     def __init__(self, policy: RetryPolicy, request: httpx.Request) -> None:
         self.policy = policy
+        self.request = request
         self.attempt = 1
         self.throttled = 0.0
+        self.resent = False
         self.one_way = _one_way.get()
         # Every write carries an idempotency key, and every attempt carries the same one.
         if request.method not in _SAFE_METHODS and "idempotency-key" not in request.headers:
@@ -97,6 +100,14 @@ class _Attempts:
             ) from exc
         self.attempt += 1
         return self.policy._backoff(self.attempt - 1)
+
+    def resend_refused(self, response: httpx.Response, signer: Signer | None) -> bool:
+        """Whether to send the request once more after the service refused its token, signed
+        with a new one. It is not counted as an attempt; a second refusal is answered."""
+        if response.status_code != 401 or signer is None or self.resent or self.one_way:
+            return False
+        self.resent = signer.refused(self.request)
+        return self.resent
 
     def after_response(self, response: httpx.Response) -> float | None:
         if self.one_way:
@@ -113,32 +124,46 @@ class _Attempts:
         return None
 
 
-# Called before each attempt, retries included, with the request and a way to send another
-# request (a token exchange) through this transport. It may change the request's headers.
-Prepare = Callable[[httpx.Request, Callable[[httpx.Request], httpx.Response]], None]
-AsyncPrepare = Callable[
-    [httpx.Request, Callable[[httpx.Request], Awaitable[httpx.Response]]], Awaitable[None]
-]
+class Signer(Protocol):
+    """Signs requests with a short-lived token: before each attempt, retries included, and
+    once more after the service refused the token."""
+
+    def renew(
+        self, request: httpx.Request, send: Callable[[httpx.Request], httpx.Response]
+    ) -> None:
+        """Renew the token if it is due, sending the exchange with ``send``, and sign."""
+
+    async def arenew(
+        self, request: httpx.Request, send: Callable[[httpx.Request], Awaitable[httpx.Response]]
+    ) -> None:
+        """`renew` for the asynchronous transport."""
+
+    def refused(self, request: httpx.Request) -> bool:
+        """Drop the token the service refused; whether the request was signed with a token."""
+        ...
 
 
 class RetryTransport(httpx.BaseTransport):
     def __init__(
-        self, inner: httpx.BaseTransport, policy: RetryPolicy, prepare: Prepare | None = None
+        self, inner: httpx.BaseTransport, policy: RetryPolicy, signer: Signer | None = None
     ) -> None:
         self._inner = inner
         self._policy = policy
-        self._prepare = prepare
+        self._signer = signer
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         attempts = _Attempts(self._policy, request)
         while True:
-            if self._prepare is not None:
-                self._prepare(request, self.handle_request)
+            if self._signer is not None:
+                self._signer.renew(request, self.handle_request)
             try:
                 response = self._inner.handle_request(request)
             except httpx.TransportError as exc:
                 delay = attempts.after_failure(exc)
             else:
+                if attempts.resend_refused(response, self._signer):
+                    response.close()
+                    continue
                 if (delay_or_none := attempts.after_response(response)) is None:
                     return response
                 delay = delay_or_none
@@ -154,22 +179,25 @@ class AsyncRetryTransport(httpx.AsyncBaseTransport):
         self,
         inner: httpx.AsyncBaseTransport,
         policy: RetryPolicy,
-        prepare: AsyncPrepare | None = None,
+        signer: Signer | None = None,
     ) -> None:
         self._inner = inner
         self._policy = policy
-        self._prepare = prepare
+        self._signer = signer
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         attempts = _Attempts(self._policy, request)
         while True:
-            if self._prepare is not None:
-                await self._prepare(request, self.handle_async_request)
+            if self._signer is not None:
+                await self._signer.arenew(request, self.handle_async_request)
             try:
                 response = await self._inner.handle_async_request(request)
             except httpx.TransportError as exc:
                 delay = attempts.after_failure(exc)
             else:
+                if attempts.resend_refused(response, self._signer):
+                    await response.aclose()
+                    continue
                 if (delay_or_none := attempts.after_response(response)) is None:
                     return response
                 delay = delay_or_none

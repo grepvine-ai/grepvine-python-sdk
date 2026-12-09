@@ -575,9 +575,13 @@ for hit in agent.index("support").search(pattern="TODO"):
     print(f"{hit.key}:{hit.line_number}: {hit.text}")
 ```
 
-The client exchanges the secret for a short-lived token, exchanges it again
-shortly before the token expires or after the service refuses it, and sends
-only the token with requests. Threads sharing a client wait for one exchange.
+The client exchanges the secret for a short-lived token and sends only the
+token with requests. Before each attempt to send a request, retries included,
+it exchanges the secret again if the token is about to expire. When the
+service refuses a token, the client exchanges the secret again and sends the
+request once more, unless its content was read from a stream that cannot be
+read again; a second refusal raises `AuthenticationError`. Threads sharing a
+client wait for one exchange.
 A secret that is not valid, revoked or expired, or that belongs to a disabled
 agent, raises `AuthenticationError` with code `"invalid_client"`.
 

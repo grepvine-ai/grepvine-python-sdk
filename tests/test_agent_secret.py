@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -98,15 +98,48 @@ async def test_exchanges_once_and_renews_before_expiry(kind: str, clock: Clock) 
     assert agent.bearers() == ["Bearer gvt_1"] * 3 + ["Bearer gvt_2"]
 
 
-async def test_a_refused_token_is_exchanged_again(kind: str) -> None:
+async def test_a_refused_token_is_exchanged_and_the_request_sent_once_more(kind: str) -> None:
     agent = Agent()
     async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
         await get(fx)
         agent.refuse = "Bearer gvt_1"
+        await get(fx)
+        await get(fx)
+    assert agent.tokens == 2
+    assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_1", "Bearer gvt_2", "Bearer gvt_2"]
+    resent = [r for r in agent.service.requests if r.url.path != "/oauth/token"][1]
+    assert agent.service.requests.count(resent) == 2  # the same request, signed again
+
+
+async def test_a_second_refusal_is_an_authentication_error(kind: str) -> None:
+    agent = Agent()
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        agent.answers = [error(401, "unauthenticated")] * 2
         with pytest.raises(grepvine.AuthenticationError):
             await get(fx)
         await get(fx)
-    assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_1", "Bearer gvt_2"]
+    # Refused twice: no third attempt, and the next request exchanges the secret again.
+    assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_1", "Bearer gvt_2", "Bearer gvt_3"]
+
+
+async def test_streamed_content_is_not_sent_again_after_a_refusal(kind: str) -> None:
+    agent = Agent()
+    agent.answers = [error(401, "unauthenticated")]
+
+    def chunks() -> Iterator[bytes]:
+        yield b"once"
+
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        content = chunks() if kind == "sync" else achunks()
+        with pytest.raises(grepvine.AuthenticationError):
+            await fx.run(fx.client.index("acme/docs").put("a.txt", content))
+        await get(fx)
+    assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_2"]
+
+
+async def achunks() -> AsyncIterator[bytes]:
+    yield b"once"
 
 
 async def test_a_retry_after_waiting_renews_the_token(kind: str, clock: Clock) -> None:

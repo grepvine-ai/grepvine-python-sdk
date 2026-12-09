@@ -55,7 +55,9 @@ class _AgentToken(httpx.Auth):
 
     The token is checked before every attempt to send a request, not only when the request is
     made: a retry can follow minutes of waiting, after a 429 or a failed attempt, and must not
-    go out with a token that expired meanwhile (see `renew`)."""
+    go out with a token that expired meanwhile (see `renew`). A request whose token the
+    service refuses is sent once more with a new token, unless its content cannot be read
+    again (see `refused`)."""
 
     def __init__(self, secret: str, base_url: str, headers: dict[str, str]) -> None:
         self._secret = secret
@@ -69,8 +71,17 @@ class _AgentToken(httpx.Auth):
     def _stale(self) -> bool:
         return _retry.monotonic() >= self._renew_at
 
-    def forget(self) -> None:
-        self._renew_at = 0.0
+    def refused(self, request: httpx.Request) -> bool:
+        """The service refused the token ``request`` carries: drop it, unless another request
+        already replaced it, so that concurrent refusals lead to one exchange. Returns whether
+        the request was signed with a token, and so may be sent again with a new one."""
+        bearer = request.headers.get("authorization")
+        if bearer is None:
+            return False
+        with self._lock:
+            if bearer == f"Bearer {self._token}":
+                self._renew_at = 0.0
+        return True
 
     def _exchange(self) -> httpx.Request:
         form = {"grant_type": "client_credentials", "client_secret": self._secret}
@@ -152,7 +163,8 @@ def _network(
     sync: bool, transport: Any, retry: RetryPolicy | None, auth: _AgentToken | None
 ) -> dict[str, Any]:
     """The httpx client's transports, each wrapped in the client's retries. With an agent
-    secret, each attempt first renews the token if it is due and signs the request again.
+    secret, each attempt first renews the token if it is due and signs the request again, and
+    a refused token is renewed and the request sent once more.
 
     A given transport is used as it is. Otherwise requests go direct, or through the proxy
     that ``HTTP_PROXY``, ``HTTPS_PROXY`` or ``ALL_PROXY`` names, except to ``NO_PROXY`` hosts:
@@ -163,8 +175,8 @@ def _network(
 
     def wrap(inner: Any) -> Any:
         if sync:
-            return RetryTransport(inner, policy, auth.renew if auth else None)
-        return AsyncRetryTransport(inner, policy, auth.arenew if auth else None)
+            return RetryTransport(inner, policy, auth)
+        return AsyncRetryTransport(inner, policy, auth)
 
     if transport is not None:
         return {"transport": wrap(transport)}
@@ -188,11 +200,12 @@ def _qualify(settings: Settings, name: str) -> str:
 
 def _session(http: httpx.Client | httpx.AsyncClient, response: httpx.Response) -> None:
     """Send the CSRF token a sign-in issued with every later request; httpx keeps the cookie.
-    A refused agent token is exchanged again on the next request."""
+    An agent token refused again, or on content that could not be sent again, is exchanged
+    again on the next request."""
     if token := response.headers.get("x-csrf-token"):
         http.headers["X-Csrf-Token"] = token
     if response.status_code == 401 and isinstance(http.auth, _AgentToken):
-        http.auth.forget()
+        http.auth.refused(response.request)
 
 
 class Client(_GeneratedClient):
