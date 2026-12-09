@@ -591,11 +591,14 @@ async def test_a_retry_after_a_slow_failure_renews_the_token(kind: str, clock: C
 async def test_a_refused_exchange_before_a_retry_is_an_authentication_error(
     kind: str, clock: Clock
 ) -> None:
+    # A 200-second token is renewed after 100 seconds and kept after a failed renewal only
+    # until 140: the retry after the wait, at 159, raises the failure.
     agent = Agent(clock=clock)
+    agent.lifetime = 200
     async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
         await get(fx)
-        clock.now += 719
-        agent.answers = [error(429, "rate_limited", **{"Retry-After": "30"})]
+        clock.now += 99
+        agent.answers = [error(429, "rate_limited", **{"Retry-After": "60"})]
         refused = {"error": "invalid_client", "error_description": "the agent secret is not valid"}
         agent.exchanges = [httpx.Response(401, json=refused)]
         with pytest.raises(grepvine.AuthenticationError) as caught:
@@ -788,6 +791,87 @@ async def test_tasks_share_one_exchange() -> None:
         await asyncio.gather(*(client.indexes.get("acme", "docs") for _ in range(8)))
     assert agent.tokens == 1
     assert agent.bearers() == ["Bearer gvt_1"] * 8
+
+
+async def test_a_failed_renewal_keeps_the_current_token(
+    kind: str, clock: Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    # As botocore does in its advisory window: a renewal that fails leaves the current token in
+    # use while more than a minute of its lifetime is left, and the next request tries again.
+    agent = Agent()
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        clock.now += 721
+        agent.exchanges = [error(401, "invalid_client", "the agent secret is not valid")]
+        with caplog.at_level("WARNING", logger="grepvine"):
+            await get(fx)
+        await get(fx)
+    assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_1", "Bearer gvt_2"]
+    assert agent.tokens == 2
+    assert [r.getMessage() for r in caplog.records] == [
+        "agent token renewal failed; using the current token"
+    ]
+
+
+async def test_a_failed_renewal_is_raised_in_the_last_minute(kind: str, clock: Clock) -> None:
+    agent = Agent()
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        clock.now += 841
+        agent.exchanges = [error(401, "invalid_client", "the agent secret is not valid")]
+        with pytest.raises(grepvine.AuthenticationError):
+            await get(fx)
+    assert agent.bearers() == ["Bearer gvt_1"]
+
+
+async def test_a_refused_token_is_not_kept_when_renewing_fails(kind: str) -> None:
+    # A token the service refused is never the fallback, however much of its lifetime is left.
+    agent = Agent()
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        agent.refuse = "Bearer gvt_1"
+        agent.exchanges = [error(401, "invalid_client", "the agent secret is not valid")]
+        with pytest.raises(grepvine.AuthenticationError) as caught:
+            await get(fx)
+    assert caught.value.code == "invalid_client"
+    assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_1"]
+
+
+def test_threads_waiting_on_a_failed_renewal_keep_the_current_token(clock: Clock) -> None:
+    # Threads that waited for a renewal that failed go on with the current token too.
+    tokens: list[str] = []
+    refusals = [0]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            if tokens:
+                time.sleep(0.1)
+                refusals[0] += 1
+                return error(401, "invalid_client", "the agent secret is not valid")
+            tokens.append("gvt_1")
+            return httpx.Response(200, json={"access_token": "gvt_1", "expires_in": 900})
+        return httpx.Response(200, json=index_json())
+
+    errors: list[BaseException] = []
+    with grepvine.Client(
+        agent_secret=SECRET, trust_env=False, transport=httpx.MockTransport(handle)
+    ) as client:
+        client.indexes.get("acme", "docs")
+        clock.now += 721
+
+        def run() -> None:
+            try:
+                client.indexes.get("acme", "docs")
+            except BaseException as exc:  # noqa: BLE001 - checked below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=run) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    assert errors == []
+    assert refusals == [1]
 
 
 async def test_an_upgrade_to_https_drops_the_token(kind: str) -> None:

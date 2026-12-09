@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import os
 import threading
@@ -34,6 +35,10 @@ from grepvine.errors import APIError, ConfigurationError, TransportError, map_er
 DEFAULT_TIMEOUT: Final = 60.0
 # An agent token is renewed this many seconds before it expires.
 RENEW_BEFORE: Final = 180.0
+# A failed renewal leaves the current token in use while more than this many seconds of its
+# lifetime are left; with less, the request could outlive it, so the failure is raised.
+KEEP_ON_FAILURE: Final = 60.0
+_log = logging.getLogger("grepvine")
 __all__ = ["AsyncClient", "Client", "default_client", "index", "set_default_client"]
 
 
@@ -305,13 +310,13 @@ class _AgentToken(httpx.Auth):
         # The client the exchange goes through: set by the client that uses this, which is
         # an httpx.Client for sync_auth_flow and an httpx.AsyncClient for async_auth_flow.
         self.http: Any = None
-        # The token and when to renew it, replaced together so that a read without the lock
-        # never pairs one token with another's renewal time.
-        self._current: tuple[str, float] = ("", 0.0)
+        # The token, when to renew it, and until when to keep it if renewing fails: replaced
+        # together, so that a read without the lock never pairs one token with another's times.
+        self._current: tuple[str, float, float] = ("", 0.0, 0.0)
         # One exchange at a time: held while it runs.
         self._lock = threading.Lock()
         # The error of the last exchange that failed: requests that waited for that exchange
-        # raise it too, instead of each repeating the exchange in turn.
+        # share its outcome, instead of each repeating the exchange in turn.
         self._failed: Exception | None = None
         self._async_lock = asyncio.Lock()
         # Guards _current, never across a request.
@@ -322,8 +327,23 @@ class _AgentToken(httpx.Auth):
 
     def _fresh(self) -> str | None:
         """The current token, or None when it is due for renewal."""
-        token, renew_at = self._current
+        token, renew_at, _ = self._current
         return token if _retry.monotonic() < renew_at else None
+
+    def _after_failure(self, error: Exception, *, ran: bool) -> str:
+        """The token to use after an exchange failed with ``error``: the current one while
+        more than KEEP_ON_FAILURE seconds of its lifetime are left, as botocore keeps
+        credentials whose refresh failed in its advisory window; otherwise raise ``error``.
+        The next request that finds the token due exchanges again. Only the request that
+        ``ran`` the exchange logs its failure, not those that waited for it."""
+        token, _, keep_until = self._current
+        if _retry.monotonic() >= keep_until:
+            raise error
+        if ran:
+            # The failure is handled here, by going on with the current token: this is the
+            # only record that renewing it failed.
+            _log.warning("agent token renewal failed; using the current token", exc_info=error)
+        return token
 
     def _drop(self, token: str) -> bool:
         """Drop a refused token, unless another request already replaced it, so that
@@ -331,7 +351,7 @@ class _AgentToken(httpx.Auth):
         with self._state:
             if self._current[0] != token:
                 return False
-            self._current = (token, 0.0)
+            self._current = (token, 0.0, 0.0)  # due, and never kept after a failed renewal
             return True
 
     def _exchange(self) -> httpx.Request:
@@ -368,9 +388,10 @@ class _AgentToken(httpx.Auth):
             )
         # Renewed once less than RENEW_BEFORE seconds are left, or half the lifetime of a token
         # shorter than twice that: each attempt then leaves with time to spare.
-        renew_at = _retry.monotonic() + max(lifetime - RENEW_BEFORE, lifetime / 2)
+        now = _retry.monotonic()
+        renew_at = now + max(lifetime - RENEW_BEFORE, lifetime / 2)
         with self._state:
-            self._current = (token, renew_at)
+            self._current = (token, renew_at, now + lifetime - KEEP_ON_FAILURE)
         return token
 
     def _token(self) -> str:
@@ -379,7 +400,9 @@ class _AgentToken(httpx.Auth):
             failed = self._failed
             with self._lock:
                 if (token := self._fresh()) is None:
-                    self._raise_if_failed_since(failed)
+                    if self._failed is not None and self._failed is not failed:
+                        # The exchange this request waited for failed: share its outcome.
+                        return self._after_failure(self._failed, ran=False)
                     try:
                         try:
                             answer = self.http.send(
@@ -390,13 +413,8 @@ class _AgentToken(httpx.Auth):
                         token = self._keep(answer)
                     except Exception as exc:
                         self._failed = exc
-                        raise
+                        return self._after_failure(exc, ran=True)
         return token
-
-    def _raise_if_failed_since(self, failed: Exception | None) -> None:
-        """Raise the error of an exchange that failed while this request waited for it."""
-        if self._failed is not None and self._failed is not failed:
-            raise self._failed
 
     async def _atoken(self) -> str:
         """`_token` for the asynchronous client."""
@@ -404,7 +422,9 @@ class _AgentToken(httpx.Auth):
             failed = self._failed
             async with self._async_lock:
                 if (token := self._fresh()) is None:
-                    self._raise_if_failed_since(failed)
+                    if self._failed is not None and self._failed is not failed:
+                        # The exchange this request waited for failed: share its outcome.
+                        return self._after_failure(self._failed, ran=False)
                     try:
                         try:
                             answer = await self.http.send(
@@ -415,7 +435,7 @@ class _AgentToken(httpx.Auth):
                         token = self._keep(answer)
                     except Exception as exc:
                         self._failed = exc
-                        raise
+                        return self._after_failure(exc, ran=True)
         return token
 
     def sync_auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:

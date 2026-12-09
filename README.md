@@ -583,7 +583,10 @@ service refuses a token, the client exchanges the secret again and sends the
 request once more, unless its content was read from a stream that cannot be
 read again; a second refusal of a new token raises `AuthenticationError`. Threads sharing a
 client wait for one exchange, whose attempts have the client's `timeout` and
-are retried like any other request; when it fails, they all raise its error. The token is sent only to the service, and the secret only to its
+are retried like any other request. When that exchange fails, they go on with
+the current token while more than a minute of its lifetime is left, and log a
+warning to the `grepvine` logger; otherwise, or for a token the service
+refused, they all raise its error. The next request exchanges again. The token is sent only to the service, and the secret only to its
 token endpoint: a request to another host, or redirected to one, goes without
 them, and so does every later hop of that redirect, even one back to the
 service.
