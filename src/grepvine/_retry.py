@@ -65,22 +65,20 @@ def _rewindable(file: object) -> bool:
 
 
 def _replayable_stream(stream: object) -> bool:
-    """Whether httpx can send this content again: bytes, a form or JSON, a list of chunks, a
-    file that can seek, which is rewound before each send as requests and botocore do, or a
-    multipart upload of files that can seek back to their start. Anything else, such as an
-    iterator, a file that cannot seek or a stream of the caller's own, is sent once."""
+    """Whether httpx can send this content again: bytes, a form or JSON, a list or tuple of
+    chunks, a file that can seek, which is rewound before each send as requests and botocore
+    do, or a multipart upload of files that can seek back to their start. Anything else, such
+    as an iterator, an iterable that may read from a one-shot source, a file that cannot seek
+    or a stream of the caller's own, is sent once."""
     if isinstance(stream, httpx.ByteStream):
         return True
     if isinstance(stream, IteratorByteStream):
         chunks = stream._stream
         if hasattr(chunks, "read"):  # httpx reads it from where it is, and never rewinds it
             return _start(chunks) is not None
-        return iter(chunks) is not chunks
+        return isinstance(chunks, list | tuple)
     if isinstance(stream, AsyncIteratorByteStream):
-        achunks = stream._stream
-        if hasattr(achunks, "aread"):  # an async file: its seek is a coroutine
-            return False
-        return achunks.__aiter__() is not achunks
+        return False
     if isinstance(stream, MultipartStream):
         return all(
             not isinstance(field, FileField)

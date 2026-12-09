@@ -123,7 +123,7 @@ from http to https of the same host has left the origin too: httpx keeps its
 transport raised: `_network` wraps each transport to mark them, so the same
 error raised by an event hook stops the request. Content is sent again only
 when httpx can read it again (`_retry.replayable`): bytes, a form or JSON, a
-list of chunks, multipart files that can seek back to their start, or a file
+list or tuple of chunks, multipart files that can seek back to their start, or a file
 given as content that can seek, which `_retry.rewind` returns to where it
 started before each send, as requests and botocore do;
 anything else, such as `put`'s stream (marked with the `_retry.ONE_WAY`

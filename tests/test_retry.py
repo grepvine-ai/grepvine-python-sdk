@@ -4,6 +4,7 @@ failures back off."""
 from __future__ import annotations
 
 import io
+from collections.abc import AsyncIterator, Iterator
 
 import httpx
 import pytest
@@ -233,3 +234,61 @@ async def test_a_redirect_cut_off_is_a_transport_error(fx: Flavor, service: Serv
     service.reply(httpx.Response(307, headers={"Location": "/v1/next"}, stream=CutOff()))
     with pytest.raises(grepvine.TransportError, match="the answer could not be read"):
         await fx.run(fx.client.http.get("/start", follow_redirects=True))
+
+
+class _Wrapper:
+    """An iterable over a one-shot source, such as a progress bar around an iterator: each
+    __iter__ is new, but the chunks are there only once."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._it = iter(chunks)
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield from self._it
+
+
+async def test_an_iterable_over_a_one_shot_source_is_sent_once(service: Service) -> None:
+    service.reply(error(503, "unavailable"), ok())
+    async with connect("sync", service) as fx:
+        with pytest.raises(grepvine.ServerError):
+            await fx.run(fx.client.http.post("/write", content=_Wrapper([b"abc", b"def"])))
+    assert [r.content for r in service.requests] == [b"abcdef"]
+
+
+async def test_each_redirect_carries_the_hops_before_it(fx: Flavor, service: Service) -> None:
+    service.reply(
+        httpx.Response(302, headers={"Location": "/v1/b"}),
+        httpx.Response(302, headers={"Location": "/v1/c"}),
+        ok(),
+    )
+    response = await fx.run(fx.client.http.get("/a", follow_redirects=True))
+    assert [len(hop.history) for hop in response.history] == [0, 1]
+
+
+class _Broken(httpx.SyncByteStream, httpx.AsyncByteStream):
+    """A body cut off before its first byte, which records whether it was closed."""
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    def __iter__(self) -> Iterator[bytes]:
+        raise httpx.ReadError("connection reset")
+        yield b""  # pragma: no cover
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        raise httpx.ReadError("connection reset")
+        yield b""  # pragma: no cover
+
+    def close(self) -> None:
+        self.closed = True
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def test_a_redirect_cut_off_is_closed(fx: Flavor, service: Service) -> None:
+    stream = _Broken()
+    service.reply(httpx.Response(307, headers={"Location": "/v1/next"}, stream=stream))
+    with pytest.raises(grepvine.TransportError):
+        await fx.run(fx.client.http.get("/start", follow_redirects=True))
+    assert stream.closed

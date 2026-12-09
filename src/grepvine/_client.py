@@ -98,7 +98,12 @@ class _HTTP(httpx.Client):
             try:
                 response.read()
             except httpx.TransportError as exc:
+                response.close()
                 raise _cut_off(exc) from exc
+            except BaseException:
+                response.close()
+                raise
+            response.history = list(history)
             history.append(response)
             if len(history) > self.max_redirects:
                 raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
@@ -156,7 +161,12 @@ class _AsyncHTTP(httpx.AsyncClient):
             try:
                 await response.aread()
             except httpx.TransportError as exc:
+                await response.aclose()
                 raise _cut_off(exc) from exc
+            except BaseException:
+                await response.aclose()
+                raise
+            response.history = list(history)
             history.append(response)
             if len(history) > self.max_redirects:
                 raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
