@@ -6,7 +6,7 @@ import asyncio
 import random
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -113,14 +113,27 @@ class _Attempts:
         return None
 
 
+# Called before each attempt, retries included, with the request and a way to send another
+# request (a token exchange) through this transport. It may change the request's headers.
+Prepare = Callable[[httpx.Request, Callable[[httpx.Request], httpx.Response]], None]
+AsyncPrepare = Callable[
+    [httpx.Request, Callable[[httpx.Request], Awaitable[httpx.Response]]], Awaitable[None]
+]
+
+
 class RetryTransport(httpx.BaseTransport):
-    def __init__(self, inner: httpx.BaseTransport, policy: RetryPolicy) -> None:
+    def __init__(
+        self, inner: httpx.BaseTransport, policy: RetryPolicy, prepare: Prepare | None = None
+    ) -> None:
         self._inner = inner
         self._policy = policy
+        self._prepare = prepare
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         attempts = _Attempts(self._policy, request)
         while True:
+            if self._prepare is not None:
+                self._prepare(request, self.handle_request)
             try:
                 response = self._inner.handle_request(request)
             except httpx.TransportError as exc:
@@ -137,13 +150,21 @@ class RetryTransport(httpx.BaseTransport):
 
 
 class AsyncRetryTransport(httpx.AsyncBaseTransport):
-    def __init__(self, inner: httpx.AsyncBaseTransport, policy: RetryPolicy) -> None:
+    def __init__(
+        self,
+        inner: httpx.AsyncBaseTransport,
+        policy: RetryPolicy,
+        prepare: AsyncPrepare | None = None,
+    ) -> None:
         self._inner = inner
         self._policy = policy
+        self._prepare = prepare
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         attempts = _Attempts(self._policy, request)
         while True:
+            if self._prepare is not None:
+                await self._prepare(request, self.handle_async_request)
             try:
                 response = await self._inner.handle_async_request(request)
             except httpx.TransportError as exc:

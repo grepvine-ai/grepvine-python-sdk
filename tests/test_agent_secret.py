@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -19,32 +20,54 @@ SECRET = "gvs_0123456789abcdefghij"
 
 
 class Agent:
-    """A service that exchanges SECRET for numbered tokens and answers index requests."""
+    """A service that exchanges SECRET for numbered tokens and answers index requests.
 
-    def __init__(self, delay: float = 0.0) -> None:
+    With a clock, it refuses a token at or after its expiry, as the service does. ``answers``
+    are the next answers to index requests, before the default one; ``exchanges`` are the
+    next answers of the token endpoint."""
+
+    def __init__(self, delay: float = 0.0, clock: Clock | None = None) -> None:
         self.service = Service()
         self.service.route = self.route
         self.tokens = 0
         self.delay = delay
+        self.clock = clock
+        self.expiry: dict[str, float] = {}
         self.refuse: str | None = None
+        self.answers: list[httpx.Response | Callable[[], httpx.Response]] = []
+        self.exchanges: list[httpx.Response] = []
+        # Each index request's token as it arrived: a retry is the same request, signed again.
+        self.sent: list[str | None] = []
 
     def route(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/oauth/token":
             form = parse_qs(request.content.decode())
             assert form == {"grant_type": ["client_credentials"], "client_secret": [SECRET]}
+            if self.exchanges:
+                return self.exchanges.pop(0)
             time.sleep(self.delay)
             self.tokens += 1
+            token = f"gvt_{self.tokens}"
+            if self.clock:
+                self.expiry[f"Bearer {token}"] = self.clock.now + 900
             return httpx.Response(
                 200,
                 json={
-                    "access_token": f"gvt_{self.tokens}",
+                    "access_token": token,
                     "token_type": "Bearer",
                     "expires_in": 900,
                     "scope": "search read",
                 },
             )
-        if request.headers.get("Authorization") == self.refuse:
+        bearer = request.headers.get("Authorization")
+        self.sent.append(bearer)
+        if bearer == self.refuse:
             return error(401, "unauthenticated")
+        if self.clock and bearer and self.clock.now >= self.expiry[bearer]:
+            return error(401, "unauthenticated", "the agent token is not valid or has expired")
+        if self.answers:
+            answer = self.answers.pop(0)
+            return answer if isinstance(answer, httpx.Response) else answer()
         return httpx.Response(200, json=index_json())
 
     def bearers(self) -> list[str | None]:
@@ -52,7 +75,7 @@ class Agent:
         data = [r for r in self.service.requests if r.url.path != "/oauth/token"]
         for request in data:
             assert SECRET not in str(request.headers) + request.content.decode() + str(request.url)
-        return [r.headers.get("Authorization") for r in data]
+        return self.sent
 
 
 async def get(fx: object) -> None:
@@ -84,6 +107,50 @@ async def test_a_refused_token_is_exchanged_again(kind: str) -> None:
             await get(fx)
         await get(fx)
     assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_1", "Bearer gvt_2"]
+
+
+async def test_a_retry_after_waiting_renews_the_token(kind: str, clock: Clock) -> None:
+    # Signed a second before renewal, then told twice to wait 30 seconds: the token expires
+    # while the request waits, so the retry is signed again with a new one.
+    agent = Agent(clock=clock)
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        clock.now += 839
+        agent.answers = [error(429, "rate_limited", **{"Retry-After": "30"})] * 2
+        await get(fx)
+    assert agent.tokens == 2
+    assert agent.bearers() == ["Bearer gvt_1"] * 2 + ["Bearer gvt_2"] * 2
+
+
+async def test_a_retry_after_a_slow_failure_renews_the_token(kind: str, clock: Clock) -> None:
+    agent = Agent(clock=clock)
+
+    def slow_failure() -> httpx.Response:
+        clock.now += 45
+        return error(503, "unavailable")
+
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        clock.now += 820
+        agent.answers = [slow_failure, slow_failure]
+        await get(fx)
+    assert agent.bearers() == ["Bearer gvt_1"] * 2 + ["Bearer gvt_2"] * 2
+
+
+async def test_a_refused_exchange_before_a_retry_is_an_authentication_error(
+    kind: str, clock: Clock
+) -> None:
+    agent = Agent(clock=clock)
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        clock.now += 839
+        agent.answers = [error(429, "rate_limited", **{"Retry-After": "30"})]
+        refused = {"error": "invalid_client", "error_description": "the agent secret is not valid"}
+        agent.exchanges = [httpx.Response(401, json=refused)]
+        with pytest.raises(grepvine.AuthenticationError) as caught:
+            await get(fx)
+    assert caught.value.code == "invalid_client"
+    assert agent.bearers() == ["Bearer gvt_1"] * 2
 
 
 async def test_an_invalid_secret_is_an_authentication_error() -> None:

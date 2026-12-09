@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from importlib.metadata import version
 from typing import Any, Final, Self
 
@@ -51,7 +51,11 @@ def _options(
 class _AgentToken(httpx.Auth):
     """Sends requests with a token exchanged for an agent secret, exchanged again shortly
     before it expires, or after the service refused it. The secret goes only to the token
-    endpoint, and only one exchange runs at a time per client."""
+    endpoint, and only one exchange runs at a time per client.
+
+    The token is checked before every attempt to send a request, not only when the request is
+    made: a retry can follow minutes of waiting, after a 429 or a failed attempt, and must not
+    go out with a token that expired meanwhile (see `renew`)."""
 
     def __init__(self, secret: str, base_url: str, headers: dict[str, str]) -> None:
         self._secret = secret
@@ -82,6 +86,33 @@ class _AgentToken(httpx.Auth):
         request.headers["Authorization"] = f"Bearer {self._token}"
         return request
 
+    def renew(
+        self, request: httpx.Request, send: Callable[[httpx.Request], httpx.Response]
+    ) -> None:
+        """Before an attempt to send a signed request: exchange the secret again with ``send``
+        when the token is due for renewal, and sign the request with the current token."""
+        if "authorization" not in request.headers:
+            return  # The exchange itself, or a request this client does not sign.
+        with self._lock:
+            if self._stale():
+                answer = send(self._exchange())
+                answer.read()
+                self._keep(_exchanged(answer))
+            self._sign(request)
+
+    async def arenew(
+        self, request: httpx.Request, send: Callable[[httpx.Request], Awaitable[httpx.Response]]
+    ) -> None:
+        """`renew` for the asynchronous client."""
+        if "authorization" not in request.headers:
+            return
+        async with self._async_lock:
+            if self._stale():
+                answer = await send(self._exchange())
+                await answer.aread()
+                self._keep(_exchanged(answer))
+            self._sign(request)
+
     def sync_auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:
         with self._lock:
             if self._stale():
@@ -103,14 +134,25 @@ class _AgentToken(httpx.Auth):
         yield signed
 
 
+def _exchanged(answer: httpx.Response) -> httpx.Response:
+    """The token endpoint's answer to an exchange made before a retry, or its error. An exchange
+    the auth flow makes is checked by the client's response hook instead."""
+    if answer.status_code >= 400:
+        raise map_error(answer)
+    return answer
+
+
 def _auth(settings: Settings, options: dict[str, Any]) -> _AgentToken | None:
     if not settings.agent_secret:
         return None
     return _AgentToken(settings.agent_secret, options["base_url"], dict(options["headers"]))
 
 
-def _network(sync: bool, transport: Any, retry: RetryPolicy | None) -> dict[str, Any]:
-    """The httpx client's transports, each wrapped in the client's retries.
+def _network(
+    sync: bool, transport: Any, retry: RetryPolicy | None, auth: _AgentToken | None
+) -> dict[str, Any]:
+    """The httpx client's transports, each wrapped in the client's retries. With an agent
+    secret, each attempt first renews the token if it is due and signs the request again.
 
     A given transport is used as it is. Otherwise requests go direct, or through the proxy
     that ``HTTP_PROXY``, ``HTTPS_PROXY`` or ``ALL_PROXY`` names, except to ``NO_PROXY`` hosts:
@@ -118,16 +160,20 @@ def _network(sync: bool, transport: Any, retry: RetryPolicy | None) -> dict[str,
     its own so that it can retry.
     """
     policy = retry or RetryPolicy()
-    wrap: Any = RetryTransport if sync else AsyncRetryTransport
+
+    def wrap(inner: Any) -> Any:
+        if sync:
+            return RetryTransport(inner, policy, auth.renew if auth else None)
+        return AsyncRetryTransport(inner, policy, auth.arenew if auth else None)
+
     if transport is not None:
-        return {"transport": wrap(transport, policy)}
+        return {"transport": wrap(transport)}
     make: Any = httpx.HTTPTransport if sync else httpx.AsyncHTTPTransport
     # A pattern without a proxy (from NO_PROXY) falls back to the direct transport.
     mounts = {
-        pattern: url and wrap(make(proxy=url), policy)
-        for pattern, url in get_environment_proxies().items()
+        pattern: url and wrap(make(proxy=url)) for pattern, url in get_environment_proxies().items()
     }
-    return {"transport": wrap(make(), policy), "mounts": mounts}
+    return {"transport": wrap(make()), "mounts": mounts}
 
 
 def _qualify(settings: Settings, name: str) -> str:
@@ -218,10 +264,11 @@ class Client(_GeneratedClient):
             trust_env=trust_env,
         )
         options = _options(self.settings.api_key, self.settings.endpoint, timeout)
+        auth = _auth(self.settings, options)
         self.http = httpx.Client(
             **options,
-            **_network(True, transport, retry),
-            auth=_auth(self.settings, options),
+            **_network(True, transport, retry, auth),
+            auth=auth,
             event_hooks={"response": [self._on_response]},
         )
         connection = _Connection(base_url=options["base_url"]).set_httpx_client(self.http)
@@ -322,10 +369,11 @@ class AsyncClient(_GeneratedAsyncClient):
             trust_env=trust_env,
         )
         options = _options(self.settings.api_key, self.settings.endpoint, timeout)
+        auth = _auth(self.settings, options)
         self.http = httpx.AsyncClient(
             **options,
-            **_network(False, transport, retry),
-            auth=_auth(self.settings, options),
+            **_network(False, transport, retry, auth),
+            auth=auth,
             event_hooks={"response": [self._on_response]},
         )
         connection = _Connection(base_url=options["base_url"]).set_async_httpx_client(self.http)
