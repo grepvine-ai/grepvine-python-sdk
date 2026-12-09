@@ -593,8 +593,8 @@ logged to the `grepvine` logger, also when the failure comes up to half a
 minute late; if it fails later, or the service refused the token meanwhile,
 the client exchanges again with retries. An exchange with retries, made in the
 token's last minute or with no token to keep, raises its error when it fails.
-After two renewals in a row failed, requests use the current token without
-trying again until its last minute.
+After two renewals in a row failed, or were cancelled by a caller's deadline,
+requests use the current token without trying again until its last minute.
 
 The token is sent only to the service, and the secret only to its token
 endpoint: a request to another host, or redirected to one, goes without them,

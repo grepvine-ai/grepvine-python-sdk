@@ -93,6 +93,12 @@ class _HTTP(httpx.Client):
         while True:
             response = self._hop(request, auth)
             if not follow or response.next_request is None:
+                if response.next_request is not None:
+                    _redirect(
+                        response.next_request,
+                        signed,
+                        stayed and _origin_of(response.next_request.url) == origin,
+                    )
                 response.history = history
                 return _finish(response, stream)
             try:
@@ -156,6 +162,12 @@ class _AsyncHTTP(httpx.AsyncClient):
         while True:
             response = await self._hop(request, auth)
             if not follow or response.next_request is None:
+                if response.next_request is not None:
+                    _redirect(
+                        response.next_request,
+                        signed,
+                        stayed and _origin_of(response.next_request.url) == origin,
+                    )
                 response.history = history
                 return await _afinish(response, stream)
             try:
@@ -415,14 +427,18 @@ class _AgentToken(httpx.Auth):
             self._current = (token, 0.0, 0.0)  # due, and never kept after a failed renewal
             return True
 
-    def _exchange(self, single: bool) -> httpx.Request:
-        """The exchange's request. A ``single`` one, made while the current token can be
-        kept, is one attempt, with no wait after a 429 and each timeout cut to the time left
-        until the token can no longer be kept; a full one is retried like any other request."""
+    def _left(self) -> float | None:
+        """Seconds the current token can still be kept, or None when it cannot."""
+        left = self._current[2] - _retry.monotonic()
+        return left if self._current[2] and left > 0 else None
+
+    def _exchange(self, left: float | None) -> httpx.Request:
+        """The exchange's request. One made while the current token can be kept for ``left``
+        seconds is one attempt, with no wait after a 429 and each timeout cut to ``left``; one
+        with ``left`` None is retried like any other request."""
         form = {"grant_type": "client_credentials", "client_secret": self._secret}
         extensions: dict[str, Any] = {"timeout": self._timeout}
-        left = self._current[2] - _retry.monotonic()
-        if single and left > 0:
+        if left is not None:
             extensions = {
                 "timeout": {
                     k: left if v is None else min(v, left) for k, v in self._timeout.items()
@@ -472,9 +488,10 @@ class _AgentToken(httpx.Auth):
             failed = self._failed
             with self._lock:
                 if (token := self._fresh()) is None and (token := self._after_wait(failed)) is None:
-                    single = self._kept() is not None
+                    left = self._left()
                     while True:
-                        exchange = self._exchange(single)
+                        single = left is not None
+                        exchange = self._exchange(left)
                         try:
                             try:
                                 answer = self.http.send(exchange, auth=None, follow_redirects=False)
@@ -485,7 +502,13 @@ class _AgentToken(httpx.Auth):
                         except Exception as exc:
                             if (token := self._after_failure(exc, single)) is not None:
                                 break
-                            single = False
+                            left = None
+                        except BaseException:
+                            # A caller's deadline cancelled the early renewal: it counts as a
+                            # failed one, so that such deadlines do not renew on every request.
+                            if single:
+                                self._failures += 1
+                            raise
         return token
 
     async def _atoken(self) -> str:
@@ -494,9 +517,10 @@ class _AgentToken(httpx.Auth):
             failed = self._failed
             async with self._async_lock:
                 if (token := self._fresh()) is None and (token := self._after_wait(failed)) is None:
-                    single = self._kept() is not None
+                    left = self._left()
                     while True:
-                        exchange = self._exchange(single)
+                        single = left is not None
+                        exchange = self._exchange(left)
                         try:
                             try:
                                 answer = await self.http.send(
@@ -509,7 +533,13 @@ class _AgentToken(httpx.Auth):
                         except Exception as exc:
                             if (token := self._after_failure(exc, single)) is not None:
                                 break
-                            single = False
+                            left = None
+                        except BaseException:
+                            # A caller's deadline cancelled the early renewal: it counts as a
+                            # failed one, so that such deadlines do not renew on every request.
+                            if single:
+                                self._failures += 1
+                            raise
         return token
 
     def sync_auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:

@@ -1113,6 +1113,45 @@ def test_threads_waiting_on_a_failed_renewal_keep_the_current_token(clock: Clock
     assert refusals == [1]
 
 
+async def test_an_early_renewal_cancelled_by_a_deadline_counts_as_failed(clock: Clock) -> None:
+    # Callers whose deadline is shorter than a hanging renewal cancel it: after two, requests
+    # use the current token without trying again, instead of renewing and timing out each time.
+    exchanges: list[bool] = []
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            exchanges.append(bool(request.extensions.get(_retry.SINGLE)))
+            if len(exchanges) > 1:
+                await asyncio.sleep(10)
+            return httpx.Response(200, json={"access_token": "gvt_1", "expires_in": 900})
+        return httpx.Response(200, json=index_json())
+
+    async with grepvine.AsyncClient(
+        agent_secret=SECRET, trust_env=False, transport=httpx.MockTransport(handle)
+    ) as client:
+        await client.indexes.get("acme", "docs")
+        clock.now += 721
+        for _ in range(2):
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(client.indexes.get("acme", "docs"), 0.05)
+        await asyncio.wait_for(client.indexes.get("acme", "docs"), 1)
+    assert exchanges == [False, True, True]
+
+
+async def test_an_unfollowed_upgrade_to_https_carries_no_token(kind: str) -> None:
+    # The next request httpx builds for a redirect from http to https keeps Authorization;
+    # handed back unfollowed, it goes without the agent token, as a followed one does.
+    agent = Agent()
+    upgraded = "https://api.grepvine.ai/v1/organizations/acme/indexes/docs"
+    agent.answers = [httpx.Response(307, headers={"Location": upgraded})]
+    async with connect(
+        kind, agent.service, api_key=None, agent_secret=SECRET, endpoint="http://api.grepvine.ai"
+    ) as fx:
+        response = await fx.run(fx.client.http.get("/organizations/acme/indexes/docs"))
+    assert response.next_request is not None
+    assert "Authorization" not in response.next_request.headers
+
+
 async def test_an_upgrade_to_https_drops_the_token(kind: str) -> None:
     # httpx keeps Authorization on a redirect from http to https of the same host, but the hop
     # has left the service's origin and is never signed again: it goes without the token.
