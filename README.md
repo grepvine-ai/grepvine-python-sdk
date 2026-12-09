@@ -578,11 +578,13 @@ for hit in agent.index("support").search(pattern="TODO"):
 The client exchanges the secret for a short-lived token and sends only the
 token with requests. Before each attempt to send a request, retries included,
 it exchanges the secret again when less than three minutes of the token's
-lifetime are left. When the service refuses a token, the client exchanges the
-secret again and sends the request once more, unless its content was read from
-a stream that cannot be read again; a second refusal raises
-`AuthenticationError`. Threads sharing a client wait for one exchange, which
-has the client's `timeout` like any other request.
+lifetime are left, or half of a token shorter than six minutes. When the
+service refuses a token, the client exchanges the secret again and sends the
+request once more, unless its content was read from a stream that cannot be
+read again; a second refusal raises `AuthenticationError`. Threads sharing a
+client wait for one exchange, which has the client's `timeout` like any other
+request. The token is sent only to the service: a request redirected elsewhere
+goes without it.
 A secret that is not valid, revoked or expired, or that belongs to a disabled
 agent, raises `AuthenticationError` with code `"invalid_client"`.
 

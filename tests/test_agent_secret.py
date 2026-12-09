@@ -42,8 +42,16 @@ class Agent:
         self.exchange_timeouts: list[object] = []
         # Seconds to wait before answering each next index request, in arrival order.
         self.delays: list[float] = []
+        self.lifetime = 900
+        # Requests that reached another origin, which refuses them all.
+        self.elsewhere: list[httpx.Request] = []
 
     def route(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host != "api.grepvine.ai":
+            self.elsewhere.append(request)
+            return error(401, "unauthenticated")
+        if request.url.path == "/v1/moved":
+            return httpx.Response(307, headers={"Location": "https://elsewhere.example/moved"})
         if request.url.path == "/oauth/token":
             form = parse_qs(request.content.decode())
             assert form == {"grant_type": ["client_credentials"], "client_secret": [SECRET]}
@@ -54,13 +62,13 @@ class Agent:
             self.tokens += 1
             token = f"gvt_{self.tokens}"
             if self.clock:
-                self.expiry[f"Bearer {token}"] = self.clock.now + 900
+                self.expiry[f"Bearer {token}"] = self.clock.now + self.lifetime
             return httpx.Response(
                 200,
                 json={
                     "access_token": token,
                     "token_type": "Bearer",
-                    "expires_in": 900,
+                    "expires_in": self.lifetime,
                     "scope": "search read",
                 },
             )
@@ -177,6 +185,30 @@ async def test_a_request_with_its_own_auth_keeps_it(kind: str) -> None:
             await fx.run(fx.client.http.get("/organizations/acme/indexes/docs", auth=("u", "p")))
     assert agent.tokens == 0
     assert agent.bearers() == [httpx.BasicAuth("u", "p")._auth_header] * 2
+
+
+async def test_the_token_never_follows_a_redirect_to_another_origin(kind: str) -> None:
+    # httpx drops the header on a redirect to another origin; the token must not come back
+    # before an attempt, nor a new one after that origin refuses the request.
+    agent = Agent()
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        with pytest.raises(grepvine.AuthenticationError):
+            await fx.run(fx.client.http.get("/moved", follow_redirects=True))
+    assert [r.headers.get("Authorization") for r in agent.elsewhere] == [None]
+    assert agent.tokens == 1
+
+
+async def test_a_short_token_is_renewed_at_half_its_lifetime(kind: str, clock: Clock) -> None:
+    agent = Agent()
+    agent.lifetime = 120
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        clock.now += 59
+        await get(fx)
+        clock.now += 1
+        await get(fx)
+    assert agent.bearers() == ["Bearer gvt_1"] * 2 + ["Bearer gvt_2"]
 
 
 async def test_a_resend_is_not_counted_as_an_attempt(kind: str) -> None:

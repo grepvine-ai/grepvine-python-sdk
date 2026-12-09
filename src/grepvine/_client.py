@@ -77,6 +77,7 @@ class _AgentToken(httpx.Auth):
     ) -> None:
         self._secret = secret
         self._url = base_url.removesuffix("/v1") + "/oauth/token"
+        self._origin = httpx.URL(base_url).copy_with(path="/", query=None, fragment=None)
         self._headers = headers
         self._timeout = httpx.Timeout(timeout).as_dict()
         # The token and when to renew it, replaced together so that a read without the lock
@@ -84,6 +85,16 @@ class _AgentToken(httpx.Auth):
         self._current: tuple[str, float] = ("", 0.0)
         self._lock = threading.Lock()
         self._async_lock = asyncio.Lock()
+
+    def _ours(self, request: httpx.Request) -> bool:
+        """Whether ``request`` was signed by this client and still goes to the service. A
+        redirect to another origin keeps the mark but loses the header; it is not signed again,
+        so the token never leaves the service's origin."""
+        return (
+            bool(request.extensions.get(_SIGNED))
+            and "authorization" in request.headers
+            and request.url.copy_with(path="/", query=None, fragment=None) == self._origin
+        )
 
     def _fresh(self) -> str | None:
         """The current token, or None when it is due for renewal."""
@@ -94,9 +105,9 @@ class _AgentToken(httpx.Auth):
         """The service refused the token ``request`` carries: drop it, unless another request
         already replaced it, so that concurrent refusals lead to one exchange. Returns whether
         the request was signed with a token, and so may be sent again with a new one."""
-        bearer = request.headers.get("authorization")
-        if bearer is None or not request.extensions.get(_SIGNED):
+        if not self._ours(request):
             return False
+        bearer = request.headers["authorization"]
         # Never held across an await, so the asynchronous client may take it too.
         with self._lock:
             token, _ = self._current
@@ -143,7 +154,7 @@ class _AgentToken(httpx.Auth):
     ) -> None:
         """Before an attempt to send a signed request: exchange the secret again with ``send``
         when the token is due for renewal, and sign the request with the current token."""
-        if not request.extensions.get(_SIGNED):
+        if not self._ours(request):
             return  # The exchange itself, or a request this client does not sign.
         if (token := self._fresh()) is None:
             with self._lock:
@@ -157,7 +168,7 @@ class _AgentToken(httpx.Auth):
         self, request: httpx.Request, send: Callable[[httpx.Request], Awaitable[httpx.Response]]
     ) -> None:
         """`renew` for the asynchronous client."""
-        if not request.extensions.get(_SIGNED):
+        if not self._ours(request):
             return
         if (token := self._fresh()) is None:
             async with self._async_lock:
