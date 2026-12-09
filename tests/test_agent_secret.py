@@ -968,6 +968,69 @@ async def test_an_exchange_in_the_last_minute_is_retried(kind: str, clock: Clock
     assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_2"]
 
 
+def test_a_token_lifetime_is_counted_from_the_attempt_that_got_it(clock: Clock) -> None:
+    # The first attempt of the exchange takes 100 seconds and fails; the token of the second
+    # is renewed 720 seconds after that one was sent, and a success clears the failure.
+    exchanges: list[float] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            exchanges.append(clock.now)
+            if len(exchanges) == 1:
+                clock.now += 100
+                return error(503, "unavailable")
+            return httpx.Response(
+                200, json={"access_token": f"gvt_{len(exchanges)}", "expires_in": 900}
+            )
+        return httpx.Response(200, json=index_json())
+
+    with grepvine.Client(
+        agent_secret=SECRET,
+        trust_env=False,
+        retry=grepvine.RetryPolicy(backoff=(0.0,)),
+        transport=httpx.MockTransport(handle),
+    ) as client:
+        client.indexes.get("acme", "docs")
+        auth = client.http.auth
+        assert isinstance(auth, grepvine._client._AgentToken)
+        assert auth._failed is None
+        clock.now += 719
+        client.indexes.get("acme", "docs")
+        assert len(exchanges) == 2
+        clock.now += 1
+        client.indexes.get("acme", "docs")
+    assert len(exchanges) == 3
+
+
+async def test_a_redirect_keeps_a_callers_own_authorization_elsewhere(kind: str) -> None:
+    # On an upgrade from http to https of another host, httpx keeps the Authorization header
+    # the caller set; the agent token, which never signed it, takes nothing away.
+    seen: list[str | None] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            return httpx.Response(200, json={"access_token": "gvt_1", "expires_in": 900})
+        seen.append(request.headers.get("Authorization"))
+        if request.url.scheme == "http":
+            return httpx.Response(301, headers={"Location": "https://other.example/x"})
+        return httpx.Response(200)
+
+    options: dict[str, Any] = {
+        "agent_secret": SECRET,
+        "trust_env": False,
+        "transport": httpx.MockTransport(handle),
+    }
+    headers = {"Authorization": "Bearer callers-own"}
+    url = "http://other.example/x"
+    if kind == "sync":
+        with grepvine.Client(**options) as client:
+            client.http.get(url, headers=headers, follow_redirects=True)
+    else:
+        async with grepvine.AsyncClient(**options) as aclient:
+            await aclient.http.get(url, headers=headers, follow_redirects=True)
+    assert seen == ["Bearer callers-own"] * 2
+
+
 def test_a_token_lifetime_is_counted_from_the_exchange_send(clock: Clock) -> None:
     # A slow answer does not shift the token's times past the service's.
     answers = iter([20.0])

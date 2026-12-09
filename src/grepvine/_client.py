@@ -36,7 +36,8 @@ DEFAULT_TIMEOUT: Final = 60.0
 # An agent token is renewed this many seconds before it expires.
 RENEW_BEFORE: Final = 180.0
 # A failed renewal leaves the current token in use while more than this many seconds of its
-# lifetime are left; with less, the request could outlive it, so the failure is raised.
+# lifetime are left (EARLY_GRACE less after an early renewal); with less, the request could
+# outlive it, so the failure is raised.
 KEEP_ON_FAILURE: Final = 60.0
 # After this many renewals in a row failed, the current token is used without trying again
 # until it can no longer be kept, so that an outage of the token endpoint does not make every
@@ -87,6 +88,7 @@ class _HTTP(httpx.Client):
         follow = _follows(self, follow_redirects)
         history: list[httpx.Response] = []
         origin = _origin_of(request.url)
+        signed = _agent_signs(self, auth, request)
         stayed = True
         while True:
             response = self._hop(request, auth)
@@ -101,7 +103,7 @@ class _HTTP(httpx.Client):
             if len(history) > self.max_redirects:
                 raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
             request = response.next_request
-            stayed = _redirect(self, request, auth, stayed and _origin_of(request.url) == origin)
+            stayed = _redirect(request, signed, stayed and _origin_of(request.url) == origin)
             auth = _redirected_auth(self, auth, stayed)
 
     def _hop(
@@ -111,6 +113,7 @@ class _HTTP(httpx.Client):
         attempts = _retry._Attempts(self._policy, request)
         while True:
             _retry.rewind(request)
+            request.extensions[_retry.SENT_AT] = _retry.monotonic()
             try:
                 response = super().send(request, stream=True, auth=auth, follow_redirects=False)
             except httpx.TransportError as exc:
@@ -143,6 +146,7 @@ class _AsyncHTTP(httpx.AsyncClient):
         follow = _follows(self, follow_redirects)
         history: list[httpx.Response] = []
         origin = _origin_of(request.url)
+        signed = _agent_signs(self, auth, request)
         stayed = True
         while True:
             response = await self._hop(request, auth)
@@ -157,7 +161,7 @@ class _AsyncHTTP(httpx.AsyncClient):
             if len(history) > self.max_redirects:
                 raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
             request = response.next_request
-            stayed = _redirect(self, request, auth, stayed and _origin_of(request.url) == origin)
+            stayed = _redirect(request, signed, stayed and _origin_of(request.url) == origin)
             auth = _redirected_auth(self, auth, stayed)
 
     async def _hop(
@@ -167,6 +171,7 @@ class _AsyncHTTP(httpx.AsyncClient):
         attempts = _retry._Attempts(self._policy, request)
         while True:
             _retry.rewind(request)
+            request.extensions[_retry.SENT_AT] = _retry.monotonic()
             try:
                 response = await super().send(
                     request, stream=True, auth=auth, follow_redirects=False
@@ -192,23 +197,23 @@ def _follows(
 
 
 def _agent_signs(
-    client: httpx.Client | httpx.AsyncClient, auth: AuthTypes | UseClientDefault | None
-) -> bool:
-    """Whether the agent token signs a request sent with ``auth``."""
-    return isinstance(auth, UseClientDefault) and isinstance(client.auth, _AgentToken)
-
-
-def _redirect(
     client: httpx.Client | httpx.AsyncClient,
-    request: httpx.Request,
     auth: AuthTypes | UseClientDefault | None,
-    stayed: bool,
+    request: httpx.Request | None = None,
 ) -> bool:
-    """Prepare a redirect's next hop; whether the chain has stayed on the service's origin.
-    httpx keeps the Authorization header on an upgrade from http to https of the same host,
-    but a hop that leaves the origin is never signed again, so the agent token it would carry
-    is dropped: it could expire or be refused with no renewal."""
-    if not stayed and _agent_signs(client, auth):
+    """Whether the agent token signs a request sent with ``auth``, and ``request`` if given."""
+    if not isinstance(auth, UseClientDefault) or not isinstance(client.auth, _AgentToken):
+        return False
+    return request is None or client.auth._at_service(request)
+
+
+def _redirect(request: httpx.Request, signed: bool, stayed: bool) -> bool:
+    """Prepare a redirect's next hop of a chain whose first request the agent token
+    ``signed`` or not; whether the chain has stayed on its first origin. httpx keeps the
+    Authorization header on an upgrade from http to https of the same host, but a hop that
+    leaves the origin is never signed again, so the agent token it would carry is dropped: it
+    could expire or be refused with no renewal. A caller's own header is left to httpx."""
+    if not stayed and signed:
         request.headers.pop("Authorization", None)
     return stayed
 
@@ -419,9 +424,9 @@ class _AgentToken(httpx.Auth):
         )
 
     def _keep(self, answer: httpx.Response, sent: float) -> str:
-        """Keep the token of a successful exchange sent at ``sent``, and return it. Its
-        lifetime is counted from the send, so that a slow answer does not shift its times
-        past the service's."""
+        """Keep the token of a successful exchange whose answered attempt was sent at
+        ``sent``, and return it. Its lifetime is counted from that send, so that neither a
+        slow answer nor earlier attempts and pauses shift its times from the service's."""
         try:
             body = answer.json()
         except ValueError:
@@ -448,6 +453,7 @@ class _AgentToken(httpx.Auth):
         with self._state:
             self._current = (token, renew_at, sent + lifetime - KEEP_ON_FAILURE)
         self._failures = 0
+        self._failed = None
         return token
 
     def _token(self) -> str:
@@ -458,15 +464,13 @@ class _AgentToken(httpx.Auth):
                 if (token := self._fresh()) is None and (token := self._after_wait(failed)) is None:
                     single = self._kept() is not None
                     while True:
-                        sent = _retry.monotonic()
+                        exchange = self._exchange(single)
                         try:
                             try:
-                                answer = self.http.send(
-                                    self._exchange(single), auth=None, follow_redirects=False
-                                )
+                                answer = self.http.send(exchange, auth=None, follow_redirects=False)
                             except httpx.TransportError as exc:
                                 raise _unread(exc) from exc
-                            token = self._keep(answer, sent)
+                            token = self._keep(answer, exchange.extensions[_retry.SENT_AT])
                             break
                         except Exception as exc:
                             if (token := self._after_failure(exc, single)) is not None:
@@ -482,15 +486,15 @@ class _AgentToken(httpx.Auth):
                 if (token := self._fresh()) is None and (token := self._after_wait(failed)) is None:
                     single = self._kept() is not None
                     while True:
-                        sent = _retry.monotonic()
+                        exchange = self._exchange(single)
                         try:
                             try:
                                 answer = await self.http.send(
-                                    self._exchange(single), auth=None, follow_redirects=False
+                                    exchange, auth=None, follow_redirects=False
                                 )
                             except httpx.TransportError as exc:
                                 raise _unread(exc) from exc
-                            token = self._keep(answer, sent)
+                            token = self._keep(answer, exchange.extensions[_retry.SENT_AT])
                             break
                         except Exception as exc:
                             if (token := self._after_failure(exc, single)) is not None:

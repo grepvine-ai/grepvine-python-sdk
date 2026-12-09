@@ -581,21 +581,24 @@ it exchanges the secret again when less than three minutes of the token's
 lifetime are left, or half of a token shorter than six minutes. When the
 service refuses a token, the client exchanges the secret again and sends the
 request once more, unless its content was read from a stream that cannot be
-read again; a second refusal of a new token raises `AuthenticationError`. Threads sharing a
-client wait for one exchange, whose attempts have the client's `timeout` and
-are retried like any other request, except a renewal while the current token
-can still be used: that is one attempt, which does not wait after a 429 and
-whose timeouts are cut to the time left before the token's last minute; if it fails
-more than half a minute past that, the client exchanges again with retries. When that exchange
-fails, they go on with the current token while more than a minute of its
-lifetime is left, and log a
-warning to the `grepvine` logger; otherwise, or for a token the service
-refused, they all raise its error. The next request exchanges again; after two
-renewals in a row failed, requests use the current token without trying again
-until its last minute. The token is sent only to the service, and the secret only to its
-token endpoint: a request to another host, or redirected to one, goes without
-them, and so does every later hop of that redirect, even one back to the
-service.
+read again; a second refusal of a new token raises `AuthenticationError`.
+Threads sharing a client wait for one exchange and share its outcome. Its
+attempts have the client's `timeout` and are retried like any other request.
+
+A token the service has not refused can be kept until a minute before it
+expires. Renewing a token that can still be kept is one attempt, which does
+not wait after a 429 and whose timeouts are cut to the time left until then.
+If that attempt fails, requests go on with the current token and a warning is
+logged to the `grepvine` logger, also when the failure comes up to half a
+minute late; if it fails later, or the service refused the token meanwhile,
+the client exchanges again with retries. An exchange with retries, made in the
+token's last minute or with no token to keep, raises its error when it fails.
+After two renewals in a row failed, requests use the current token without
+trying again until its last minute.
+
+The token is sent only to the service, and the secret only to its token
+endpoint: a request to another host, or redirected to one, goes without them,
+and so does every later hop of that redirect, even one back to the service.
 A secret that is not valid, revoked or expired, or that belongs to a disabled
 agent, raises `AuthenticationError` with code `"invalid_client"`.
 

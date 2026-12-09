@@ -30,6 +30,9 @@ _BODY_START = "grepvine_body_start"
 # A request extension: send the request once, with no retry and no wait after a 429. An early
 # renewal of the agent token uses it, so that its failure comes while the token can be kept.
 SINGLE = "grepvine_single_attempt"
+# A request extension `send` sets to the time each attempt is sent, read back by the agent
+# token's exchange to count the token's lifetime from the attempt that got it.
+SENT_AT = "grepvine_sent_at"
 ONE_WAY_FAILED = (
     "the content was read from a stream and cannot be sent again; call put again, or pass "
     "bytes, a Path or a seekable file so that a failed attempt can be retried"
