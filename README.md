@@ -583,8 +583,9 @@ service refuses a token, the client exchanges the secret again and sends the
 request once more, unless its content was read from a stream that cannot be
 read again; a second refusal raises `AuthenticationError`. Threads sharing a
 client wait for one exchange, which has the client's `timeout` like any other
-request. The token is sent only to the service: a request redirected elsewhere
-goes without it.
+request. The token is sent only to the service, and the secret only to its
+token endpoint: a request to another host, or redirected to one, goes without
+them.
 A secret that is not valid, revoked or expired, or that belongs to a disabled
 agent, raises `AuthenticationError` with code `"invalid_client"`.
 

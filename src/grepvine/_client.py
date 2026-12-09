@@ -65,8 +65,10 @@ class _AgentToken(httpx.Auth):
     service refuses is sent once more with a new token, unless its content cannot be read
     again (see `refused`).
 
-    A token that is not due is used without taking the lock. Requests that find it due wait
-    for one exchange, which has the client's timeout like any other request."""
+    The auth flow only marks requests to the service; the retrying transport signs each
+    attempt and makes every exchange, which never follows a redirect. A token that is not due
+    is used without taking the lock. Requests that find it due wait for one exchange, which has
+    the client's timeout like any other request."""
 
     def __init__(
         self,
@@ -77,7 +79,7 @@ class _AgentToken(httpx.Auth):
     ) -> None:
         self._secret = secret
         self._url = base_url.removesuffix("/v1") + "/oauth/token"
-        self._origin = httpx.URL(base_url).copy_with(path="/", query=None, fragment=None)
+        self._origin = self._origin_of(httpx.Request("GET", base_url))
         self._headers = headers
         self._timeout = httpx.Timeout(timeout).as_dict()
         # The token and when to renew it, replaced together so that a read without the lock
@@ -86,6 +88,10 @@ class _AgentToken(httpx.Auth):
         self._lock = threading.Lock()
         self._async_lock = asyncio.Lock()
 
+    @staticmethod
+    def _origin_of(request: httpx.Request) -> httpx.URL:
+        return request.url.copy_with(path="/", query=None, fragment=None)
+
     def _ours(self, request: httpx.Request) -> bool:
         """Whether ``request`` was signed by this client and still goes to the service. A
         redirect to another origin keeps the mark but loses the header; it is not signed again,
@@ -93,7 +99,7 @@ class _AgentToken(httpx.Auth):
         return (
             bool(request.extensions.get(_SIGNED))
             and "authorization" in request.headers
-            and request.url.copy_with(path="/", query=None, fragment=None) == self._origin
+            and self._origin_of(request) == self._origin
         )
 
     def _fresh(self) -> str | None:
@@ -178,28 +184,24 @@ class _AgentToken(httpx.Auth):
                     token = self._keep(_exchanged(answer))
         request.headers["Authorization"] = f"Bearer {token}"
 
-    def sync_auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:
-        if (token := self._fresh()) is None:
-            with self._lock:
-                if (token := self._fresh()) is None:
-                    answer = yield self._exchange()
-                    answer.read()
-                    token = self._keep(answer)
+    def _mark(self, request: httpx.Request) -> None:
+        """Mark a request to the service to be signed with the agent token. The transport signs
+        it before each attempt and makes any exchange itself, never following a redirect, so
+        the secret goes only to the token endpoint. A request to another origin is left as is."""
+        if self._origin_of(request) != self._origin:
+            return
+        token, _ = self._current
         request.headers["Authorization"] = f"Bearer {token}"
         request.extensions[_SIGNED] = True
+
+    def sync_auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:
+        self._mark(request)
         yield request
 
     async def async_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
-        if (token := self._fresh()) is None:
-            async with self._async_lock:
-                if (token := self._fresh()) is None:
-                    answer = yield self._exchange()
-                    await answer.aread()
-                    token = self._keep(answer)
-        request.headers["Authorization"] = f"Bearer {token}"
-        request.extensions[_SIGNED] = True
+        self._mark(request)
         yield request
 
 
