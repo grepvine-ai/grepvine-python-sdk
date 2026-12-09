@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import httpx
+from httpx._content import AsyncIteratorByteStream, IteratorByteStream
 
 from grepvine.errors import TransportError
 
@@ -89,7 +90,11 @@ class _Attempts:
         self.attempt = 1
         self.throttled = 0.0
         self.resent = False
-        self.one_way = _one_way.get() and not request.extensions.get(EXCHANGE)
+        # Content from an iterator, given to put or straight to ``http``, can be read only once.
+        one_shot = _one_way.get() or isinstance(
+            request.stream, IteratorByteStream | AsyncIteratorByteStream
+        )
+        self.one_way = one_shot and not request.extensions.get(EXCHANGE)
         # Every write carries an idempotency key, and every attempt carries the same one.
         if request.method not in _SAFE_METHODS and "idempotency-key" not in request.headers:
             request.headers["Idempotency-Key"] = uuid.uuid4().hex

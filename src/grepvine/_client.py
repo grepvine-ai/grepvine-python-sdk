@@ -85,6 +85,9 @@ class _AgentToken(httpx.Auth):
         # The token and when to renew it, replaced together so that a read without the lock
         # never pairs one token with another's renewal time.
         self._current: tuple[str, float] = ("", 0.0)
+        # The headers of the latest tokens, and of a request marked before the first exchange:
+        # a request carrying another header carries a caller's own credentials.
+        self._issued: list[str] = ["Bearer "]
         self._lock = threading.Lock()
         self._async_lock = asyncio.Lock()
 
@@ -93,12 +96,13 @@ class _AgentToken(httpx.Auth):
         return request.url.copy_with(path="/", query=None, fragment=None)
 
     def _ours(self, request: httpx.Request) -> bool:
-        """Whether ``request`` was signed by this client and still goes to the service. A
-        redirect to another origin keeps the mark but loses the header; it is not signed again,
-        so the token never leaves the service's origin."""
+        """Whether ``request`` was signed by this client and still goes to the service with one
+        of its tokens. A redirect to another origin keeps the mark but loses the header, and a
+        request sent again with its own ``auth`` keeps the mark but carries other credentials:
+        neither is signed again, so the token never leaves the service's origin."""
         return (
             bool(request.extensions.get(_SIGNED))
-            and "authorization" in request.headers
+            and request.headers.get("authorization") in self._issued
             and self._origin_of(request) == self._origin
         )
 
@@ -153,6 +157,7 @@ class _AgentToken(httpx.Auth):
         # Renewed once less than RENEW_BEFORE seconds are left, or half the lifetime of a token
         # shorter than twice that: each attempt then leaves with time to spare.
         self._current = (token, _retry.monotonic() + max(lifetime - RENEW_BEFORE, lifetime / 2))
+        self._issued = [*self._issued[-7:], f"Bearer {token}"]
         return token
 
     def renew(

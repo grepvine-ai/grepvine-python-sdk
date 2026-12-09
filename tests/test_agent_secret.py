@@ -232,6 +232,32 @@ async def test_a_short_token_is_renewed_at_half_its_lifetime(kind: str, clock: C
     assert agent.bearers() == ["Bearer gvt_1"] * 2 + ["Bearer gvt_2"]
 
 
+async def test_a_signed_request_sent_again_with_its_own_auth_keeps_it() -> None:
+    agent = Agent()
+    async with connect("sync", agent.service, api_key=None, agent_secret=SECRET) as fx:
+        request = fx.client.http.build_request("GET", "/organizations/acme/indexes/docs")
+        fx.client.http.send(request)
+        fx.client.http.send(request, auth=httpx.BasicAuth("u", "p"))
+    assert agent.bearers() == ["Bearer gvt_1", httpx.BasicAuth("u", "p")._auth_header]
+
+
+async def test_content_from_an_iterator_is_not_sent_again(kind: str) -> None:
+    # Given straight to ``http``, outside put: neither resent after a refusal nor retried.
+    agent = Agent()
+    agent.answers = [error(401, "unauthenticated"), error(503, "unavailable")]
+
+    def content() -> Iterator[bytes]:
+        yield b"once"
+
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        path = "/organizations/acme/indexes/docs"
+        for expected in (grepvine.AuthenticationError, grepvine.ServerError):
+            body = content() if kind == "sync" else achunks()
+            with pytest.raises(expected):
+                await fx.run(fx.client.http.post(path, content=body))
+    assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_2"]
+
+
 async def test_a_resend_is_not_counted_as_an_attempt(kind: str) -> None:
     # Refused, then two 503s: the default three attempts still reach the answer.
     agent = Agent()
