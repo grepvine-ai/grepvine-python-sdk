@@ -867,6 +867,81 @@ async def test_a_refusal_cut_off_is_a_transport_error(kind: str) -> None:
             await get(fx)
 
 
+class Renewal:
+    """A token endpoint that renews early with ``early`` and answers a full exchange with
+    a new token; records whether each exchange was a single attempt."""
+
+    def __init__(self, early: Callable[[Any], httpx.Response]) -> None:
+        self.early = early
+        self.single: list[bool] = []
+        self.tokens = 0
+        self.auth: Any = None
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            single = bool(request.extensions.get(_retry.SINGLE))
+            self.single.append(single)
+            if single:
+                return self.early(self.auth)
+            self.tokens += 1
+            return httpx.Response(
+                200, json={"access_token": f"gvt_{self.tokens}", "expires_in": 900}
+            )
+        return httpx.Response(200, json=index_json())
+
+
+async def renew_through(kind: str, clock: Clock, renewal: Renewal) -> None:
+    """Exchange a first token, then request again 800 seconds later."""
+    options: dict[str, Any] = {
+        "agent_secret": SECRET,
+        "trust_env": False,
+        "retry": grepvine.RetryPolicy(retry_after_jitter=0.0),
+        "transport": httpx.MockTransport(renewal.handle),
+    }
+    if kind == "sync":
+        with grepvine.Client(**options) as client:
+            renewal.auth = client.http.auth
+            client.indexes.get("acme", "docs")
+            clock.now += 800
+            client.indexes.get("acme", "docs")
+    else:
+        async with grepvine.AsyncClient(**options) as aclient:
+            renewal.auth = aclient.http.auth
+            await aclient.indexes.get("acme", "docs")
+            clock.now += 800
+            await aclient.indexes.get("acme", "docs")
+
+
+async def test_an_early_renewal_timed_out_at_the_last_minute_exchanges_in_full(
+    kind: str, clock: Clock
+) -> None:
+    # Its time limit ends where the token can no longer be kept: the request then exchanges
+    # with retries, instead of raising the single attempt's failure.
+    def early(auth: Any) -> httpx.Response:
+        clock.now += 40
+        raise httpx.ReadTimeout("timed out")
+
+    renewal = Renewal(early)
+    await renew_through(kind, clock, renewal)
+    assert renewal.single == [False, True, False]
+    assert renewal.tokens == 2
+
+
+async def test_an_early_renewal_failed_after_a_refusal_exchanges_in_full(
+    kind: str, clock: Clock
+) -> None:
+    # Another request's refusal dropped the token while the early renewal ran: with no token
+    # to keep, a 429 to that attempt leads to an exchange with retries, not an error.
+    def early(auth: Any) -> httpx.Response:
+        auth._drop("gvt_1")
+        return error(429, "rate_limited", **{"Retry-After": "1"})
+
+    renewal = Renewal(early)
+    await renew_through(kind, clock, renewal)
+    assert renewal.single == [False, True, False]
+    assert renewal.tokens == 2
+
+
 async def test_an_exchange_in_the_last_minute_is_retried(kind: str, clock: Clock) -> None:
     agent = Agent()
     async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:

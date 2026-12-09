@@ -325,9 +325,10 @@ class _AgentToken(httpx.Auth):
         self._current: tuple[str, float, float] = ("", 0.0, 0.0)
         # One exchange at a time: held while it runs.
         self._lock = threading.Lock()
-        # The error of the last exchange that failed: requests that waited for that exchange
-        # share its outcome, instead of each repeating the exchange in turn.
-        self._failed: Exception | None = None
+        # The error of the last exchange that failed, and whether it was a single attempt:
+        # requests that waited for that exchange share its outcome, instead of each repeating
+        # the exchange in turn.
+        self._failed: tuple[Exception, bool] | None = None
         # Renewals that failed in a row, since the last exchange that succeeded.
         self._failures = 0
         self._async_lock = asyncio.Lock()
@@ -347,20 +348,42 @@ class _AgentToken(httpx.Auth):
             return token
         return None
 
-    def _after_failure(self, error: Exception, *, ran: bool) -> str:
-        """The token to use after an exchange failed with ``error``: the current one while
-        more than KEEP_ON_FAILURE seconds of its lifetime are left, as botocore keeps
-        credentials whose refresh failed in its advisory window; otherwise raise ``error``.
-        The next request that finds the token due exchanges again. Only the request that
-        ``ran`` the exchange logs its failure, not those that waited for it."""
+    def _kept(self) -> str | None:
+        """The current token while it can be kept after a failed renewal: more than
+        KEEP_ON_FAILURE seconds of its lifetime are left and the service has not refused it."""
         token, _, keep_until = self._current
-        if _retry.monotonic() >= keep_until:
+        return token if _retry.monotonic() < keep_until else None
+
+    def _after_wait(self, failed: tuple[Exception, bool] | None) -> str | None:
+        """The outcome of an exchange that failed while this request waited for it, or None
+        when there was none or this request must exchange itself. The current token while
+        it can be kept; the error of a full exchange; or, after an early renewal failed and
+        the token can no longer be kept, None for a full exchange."""
+        if self._failed is None or self._failed is failed:
+            return None
+        error, single = self._failed
+        if (kept := self._kept()) is not None:
+            return kept
+        if not single:
             raise error
-        if ran:
+        return None
+
+    def _after_failure(self, error: Exception, single: bool) -> str | None:
+        """The token after an exchange failed with ``error``: the current one while it can be
+        kept, as botocore keeps credentials whose refresh failed in its advisory window; None
+        when an early renewal failed and the token can no longer be kept, for a full exchange
+        now; otherwise raise ``error``. The next request that finds the token due exchanges
+        again."""
+        self._failed = (error, single)
+        self._failures += 1
+        if (kept := self._kept()) is not None:
             # The failure is handled here, by going on with the current token: this is the
             # only record that renewing it failed.
             _log.warning("agent token renewal failed; using the current token", exc_info=error)
-        return token
+            return kept
+        if not single:
+            raise error
+        return None
 
     def _drop(self, token: str) -> bool:
         """Drop a refused token, unless another request already replaced it, so that
@@ -371,15 +394,14 @@ class _AgentToken(httpx.Auth):
             self._current = (token, 0.0, 0.0)  # due, and never kept after a failed renewal
             return True
 
-    def _exchange(self) -> httpx.Request:
-        """The exchange's request. While the current token can be kept, renewing it early is
-        one attempt, with no wait after a 429 and each phase limited to the time left until
-        the token can no longer be kept: a failure then leaves that token in use. Otherwise
-        the exchange is retried like any other request."""
+    def _exchange(self, single: bool) -> httpx.Request:
+        """The exchange's request. A ``single`` one, made while the current token can be
+        kept, is one attempt, with no wait after a 429 and each timeout cut to the time left
+        until the token can no longer be kept; a full one is retried like any other request."""
         form = {"grant_type": "client_credentials", "client_secret": self._secret}
         extensions: dict[str, Any] = {"timeout": self._timeout}
         left = self._current[2] - _retry.monotonic()
-        if left > 0:
+        if single and left > 0:
             extensions = {
                 "timeout": {
                     k: left if v is None else min(v, left) for k, v in self._timeout.items()
@@ -427,23 +449,23 @@ class _AgentToken(httpx.Auth):
         if (token := self._fresh()) is None:
             failed = self._failed
             with self._lock:
-                if (token := self._fresh()) is None:
-                    if self._failed is not None and self._failed is not failed:
-                        # The exchange this request waited for failed: share its outcome.
-                        return self._after_failure(self._failed, ran=False)
-                    try:
+                if (token := self._fresh()) is None and (token := self._after_wait(failed)) is None:
+                    single = self._kept() is not None
+                    while True:
                         sent = _retry.monotonic()
                         try:
-                            answer = self.http.send(
-                                self._exchange(), auth=None, follow_redirects=False
-                            )
-                        except httpx.TransportError as exc:
-                            raise _unread(exc) from exc
-                        token = self._keep(answer, sent)
-                    except Exception as exc:
-                        self._failed = exc
-                        self._failures += 1
-                        return self._after_failure(exc, ran=True)
+                            try:
+                                answer = self.http.send(
+                                    self._exchange(single), auth=None, follow_redirects=False
+                                )
+                            except httpx.TransportError as exc:
+                                raise _unread(exc) from exc
+                            token = self._keep(answer, sent)
+                            break
+                        except Exception as exc:
+                            if (token := self._after_failure(exc, single)) is not None:
+                                break
+                            single = False
         return token
 
     async def _atoken(self) -> str:
@@ -451,23 +473,23 @@ class _AgentToken(httpx.Auth):
         if (token := self._fresh()) is None:
             failed = self._failed
             async with self._async_lock:
-                if (token := self._fresh()) is None:
-                    if self._failed is not None and self._failed is not failed:
-                        # The exchange this request waited for failed: share its outcome.
-                        return self._after_failure(self._failed, ran=False)
-                    try:
+                if (token := self._fresh()) is None and (token := self._after_wait(failed)) is None:
+                    single = self._kept() is not None
+                    while True:
                         sent = _retry.monotonic()
                         try:
-                            answer = await self.http.send(
-                                self._exchange(), auth=None, follow_redirects=False
-                            )
-                        except httpx.TransportError as exc:
-                            raise _unread(exc) from exc
-                        token = self._keep(answer, sent)
-                    except Exception as exc:
-                        self._failed = exc
-                        self._failures += 1
-                        return self._after_failure(exc, ran=True)
+                            try:
+                                answer = await self.http.send(
+                                    self._exchange(single), auth=None, follow_redirects=False
+                                )
+                            except httpx.TransportError as exc:
+                                raise _unread(exc) from exc
+                            token = self._keep(answer, sent)
+                            break
+                        except Exception as exc:
+                            if (token := self._after_failure(exc, single)) is not None:
+                                break
+                            single = False
         return token
 
     def sync_auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:
