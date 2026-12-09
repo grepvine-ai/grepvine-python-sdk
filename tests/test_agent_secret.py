@@ -304,16 +304,14 @@ async def test_a_token_answer_cut_off_is_a_transport_error(kind: str) -> None:
 
 
 async def test_a_refusal_does_not_wait_for_an_exchange_in_progress() -> None:
-    # A refused request drops the token without the exchange's lock, so it never holds its
-    # connection while another thread exchanges.
+    # Dropping a refused token never takes the exchange's lock, so a refused request never
+    # waits for an exchange while it still holds its connection.
     agent = Agent()
     async with connect("sync", agent.service, api_key=None, agent_secret=SECRET) as fx:
         fx.client.indexes.get("acme", "docs")
         auth = fx.client.http.auth
-        request = httpx.Request("GET", "https://api.grepvine.ai/v1/x")
-        request.headers["Authorization"] = "Bearer gvt_1"
         with auth._lock:
-            thread = threading.Thread(target=auth.refused, args=(request,))
+            thread = threading.Thread(target=auth._drop, args=("gvt_1",))
             thread.start()
             thread.join(timeout=5)
             assert not thread.is_alive()
@@ -396,25 +394,6 @@ async def test_a_refusal_of_a_replaced_token_does_not_use_up_the_resend(kind: st
     assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_1", "Bearer gvt_x", "Bearer gvt_2"]
 
 
-async def test_a_request_is_ours_only_with_a_recent_token_to_the_service() -> None:
-    agent = Agent()
-    async with connect("sync", agent.service, api_key=None, agent_secret=SECRET) as fx:
-        fx.client.indexes.get("acme", "docs")
-        auth = fx.client.http.auth
-        for n in range(3):
-            auth._keep(httpx.Response(200, json={"access_token": f"gvt_n{n}", "expires_in": 900}))
-
-        def request(url: str, bearer: str) -> httpx.Request:
-            marked = {grepvine._client._SIGNED: True}
-            headers = {"Authorization": bearer}
-            return httpx.Request("GET", url, headers=headers, extensions=marked)
-
-        service = "https://api.grepvine.ai/v1/organizations"
-        assert auth.owns(request(service, "Bearer gvt_1"))  # three tokens back
-        assert not auth.owns(request("https://elsewhere.example/x", "Bearer gvt_1"))
-        assert not auth.owns(request(service, "Basic dTpw"))
-
-
 async def test_a_resend_is_not_counted_as_an_attempt(kind: str) -> None:
     # Refused, then two 503s: the default three attempts still reach the answer.
     agent = Agent()
@@ -427,37 +406,21 @@ async def test_a_resend_is_not_counted_as_an_attempt(kind: str) -> None:
 
 
 async def test_threads_renewing_before_an_attempt_share_one_exchange(clock: Clock) -> None:
-    # Requests signed before the token fell due renew before their next attempt; the check
-    # repeated under the lock makes them share one exchange.
-    agent = Agent()
+    # Attempts that find the token due at the same time share one exchange: the check is
+    # repeated under the lock.
+    agent = Agent(delay=0.05)
     async with connect("sync", agent.service, api_key=None, agent_secret=SECRET) as fx:
         fx.client.indexes.get("acme", "docs")
         auth = fx.client.http.auth
         clock.now += 720
-        exchanges: list[httpx.Request] = []
-
-        def send(request: httpx.Request) -> httpx.Response:
-            exchanges.append(request)
-            time.sleep(0.05)
-            body = {"access_token": "gvt_2", "token_type": "Bearer", "expires_in": 900}
-            return httpx.Response(200, json=body, request=request)
-
-        requests = [
-            httpx.Request(
-                "GET",
-                "https://api.grepvine.ai/v1/organizations/acme/indexes/docs",
-                headers={"Authorization": "Bearer gvt_1"},
-                extensions={grepvine._client._SIGNED: True},
-            )
-            for _ in range(8)
-        ]
-        threads = [threading.Thread(target=auth.renew, args=(r, send)) for r in requests]
+        tokens: list[str] = []
+        threads = [threading.Thread(target=lambda: tokens.append(auth._token())) for _ in range(8)]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join()
-    assert len(exchanges) == 1
-    assert [r.headers["Authorization"] for r in requests] == ["Bearer gvt_2"] * 8
+    assert agent.tokens == 2
+    assert tokens == ["gvt_2"] * 8
 
 
 async def test_a_retry_after_waiting_renews_the_token(kind: str, clock: Clock) -> None:

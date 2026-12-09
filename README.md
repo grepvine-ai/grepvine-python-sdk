@@ -626,8 +626,9 @@ first by its `id` with `client.agents.secrets.revoke("acme", "ci", secret_id)`.
 ## Other requests
 
 `client.http` is the `httpx.Client` (an `httpx.AsyncClient` for
-`AsyncClient`) the client sends its requests with: it has the endpoint,
-credentials, timeout and retries, and raises the SDK's errors. Use it for
+`AsyncClient`) the client sends its requests with, a subclass whose `send`
+retries and raises the SDK's errors: it has the endpoint, credentials, timeout
+and retries. Use it for
 anything the methods above do not cover, such as streaming a large document
 to a file:
 

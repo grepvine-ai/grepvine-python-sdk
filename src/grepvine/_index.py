@@ -254,10 +254,12 @@ class IndexClient(_IndexClient):
         if payload is not None:
             return self._put(**_put_arguments(key, payload, metadata, if_match, if_none_match))
         form = _Form(self._organization, self._index, key, metadata, if_match, if_none_match, size)
-        with _retry.one_way():
-            response = self._client.get_httpx_client().put(
-                form.path, content=form.body(_chunks(content)), headers=form.headers
-            )
+        response = self._client.get_httpx_client().put(
+            form.path,
+            content=form.body(_chunks(content)),
+            headers=form.headers,
+            extensions={_retry.ONE_WAY: True},
+        )
         return MutationResult.from_dict(response.json())
 
     put.__doc__ = _PUT_DOC
@@ -335,10 +337,12 @@ class AsyncIndexClient(_AsyncIndexClient):
             )
         form = _Form(self._organization, self._index, key, metadata, if_match, if_none_match, size)
         chunks = content if isinstance(content, AsyncIterable) else _async_chunks(_chunks(content))
-        with _retry.one_way():
-            response = await self._client.get_async_httpx_client().put(
-                form.path, content=form.async_body(chunks), headers=form.headers
-            )
+        response = await self._client.get_async_httpx_client().put(
+            form.path,
+            content=form.async_body(chunks),
+            headers=form.headers,
+            extensions={_retry.ONE_WAY: True},
+        )
         return MutationResult.from_dict(response.json())
 
     put.__doc__ = _PUT_DOC.replace("Store one document", "Store one document, awaited,").replace(

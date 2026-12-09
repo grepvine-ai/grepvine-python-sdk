@@ -6,11 +6,13 @@ import asyncio
 import math
 import os
 import threading
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from collections.abc import AsyncGenerator, Generator
 from importlib.metadata import version
 from typing import Any, Final, Self
 
 import httpx
+from httpx._client import USE_CLIENT_DEFAULT, UseClientDefault
+from httpx._types import AuthTypes
 from httpx._utils import get_environment_proxies
 
 from grepvine import _retry
@@ -26,15 +28,12 @@ from grepvine._helpers import (
     Indexes,
 )
 from grepvine._index import AsyncIndexClient, IndexClient
-from grepvine._retry import AsyncRetryTransport, RetryPolicy, RetryTransport
+from grepvine._retry import RetryPolicy
 from grepvine.errors import APIError, ConfigurationError, TransportError, map_error
 
 DEFAULT_TIMEOUT: Final = 60.0
 # An agent token is renewed this many seconds before it expires.
 RENEW_BEFORE: Final = 180.0
-# Marks a request signed with the agent token: only those are signed again before each attempt
-# and sent once more after a refusal. A request sent with its own ``auth`` keeps it.
-_SIGNED: Final = "grepvine_agent_token"
 __all__ = ["AsyncClient", "Client", "default_client", "index", "set_default_client"]
 
 
@@ -54,21 +53,115 @@ def _options(
     }
 
 
+class _HTTP(httpx.Client):
+    """The client's ``httpx.Client``: ``send`` retries a request as its ``RetryPolicy`` says and
+    raises the SDK's error for an error answer. Every attempt goes through ``send`` of httpx, so
+    authentication runs again for it: an agent token is checked, renewed if due, and set on
+    each attempt as it is sent."""
+
+    def __init__(self, *, retry: RetryPolicy, **options: Any) -> None:
+        super().__init__(**options)
+        self._policy = retry
+
+    def send(
+        self,
+        request: httpx.Request,
+        *,
+        stream: bool = False,
+        auth: AuthTypes | UseClientDefault | None = USE_CLIENT_DEFAULT,
+        follow_redirects: bool | UseClientDefault = USE_CLIENT_DEFAULT,
+    ) -> httpx.Response:
+        attempts = _retry._Attempts(self._policy, request)
+        while True:
+            try:
+                response = super().send(
+                    request, stream=True, auth=auth, follow_redirects=follow_redirects
+                )
+            except httpx.TransportError as exc:
+                delay = attempts.after_failure(exc)
+            else:
+                if (delay_or_none := attempts.after_response(response)) is None:
+                    return _finish(response, stream)
+                delay = delay_or_none
+                response.close()
+            _retry.sleep(delay)
+
+
+class _AsyncHTTP(httpx.AsyncClient):
+    """`_HTTP` for the asynchronous client."""
+
+    def __init__(self, *, retry: RetryPolicy, **options: Any) -> None:
+        super().__init__(**options)
+        self._policy = retry
+
+    async def send(
+        self,
+        request: httpx.Request,
+        *,
+        stream: bool = False,
+        auth: AuthTypes | UseClientDefault | None = USE_CLIENT_DEFAULT,
+        follow_redirects: bool | UseClientDefault = USE_CLIENT_DEFAULT,
+    ) -> httpx.Response:
+        attempts = _retry._Attempts(self._policy, request)
+        while True:
+            try:
+                response = await super().send(
+                    request, stream=True, auth=auth, follow_redirects=follow_redirects
+                )
+            except httpx.TransportError as exc:
+                delay = attempts.after_failure(exc)
+            else:
+                if (delay_or_none := attempts.after_response(response)) is None:
+                    return await _afinish(response, stream)
+                delay = delay_or_none
+                await response.aclose()
+            await _retry.async_sleep(delay)
+
+
+def _finish(response: httpx.Response, stream: bool) -> httpx.Response:
+    """The final answer: raised as the SDK's error when it is one, else read unless streamed."""
+    try:
+        if response.status_code >= 400:
+            response.read()
+            raise map_error(response)
+        if not stream:
+            response.read()
+    except BaseException:
+        response.close()
+        raise
+    return response
+
+
+async def _afinish(response: httpx.Response, stream: bool) -> httpx.Response:
+    """`_finish` for the asynchronous client."""
+    try:
+        if response.status_code >= 400:
+            await response.aread()
+            raise map_error(response)
+        if not stream:
+            await response.aread()
+    except BaseException:
+        await response.aclose()
+        raise
+    return response
+
+
 class _AgentToken(httpx.Auth):
-    """Sends requests with a token exchanged for an agent secret, exchanged again shortly
-    before it expires, or after the service refused it. The secret goes only to the token
-    endpoint, and only one exchange runs at a time per client.
+    """Signs requests to the service with a token exchanged for an agent secret.
 
-    The token is checked before every attempt to send a request, not only when the request is
-    made: a retry can follow minutes of waiting, after a 429 or a failed attempt, and must not
-    go out with a token that expired meanwhile (see `renew`). A request whose token the
-    service refuses is sent once more with a new token, unless its content cannot be read
-    again (see `refused`).
+    The client's ``send`` runs this flow for every attempt of a request, retries included, so
+    each attempt carries a token that is still good when it is sent. The token is renewed when
+    less than RENEW_BEFORE seconds of it are left, by one exchange that requests needing it
+    wait for. The exchange goes through the same client, with its timeout and retries, without
+    authentication and without following a redirect, so the secret goes only to the token
+    endpoint. Requests to another host are not signed, and httpx drops the token from a
+    redirect to one, so the token goes only to the service. A request sent with its own
+    ``auth`` does not run this flow and keeps its credentials.
 
-    The auth flow only marks requests to the service; the retrying transport signs each
-    attempt and makes every exchange, which never follows a redirect. A token that is not due
-    is used without taking the lock. Requests that find it due wait for one exchange, which has
-    the client's timeout like any other request."""
+    When the service refuses the token, it is dropped, unless another request already replaced
+    it, and the request is sent once more with a new one, unless its content cannot be sent
+    again. A refusal of a token another request already replaced costs no exchange and earns
+    one more resend on top."""
 
     def __init__(
         self,
@@ -79,53 +172,39 @@ class _AgentToken(httpx.Auth):
     ) -> None:
         self._secret = secret
         self._url = base_url.removesuffix("/v1") + "/oauth/token"
-        self._origin = self._origin_of(httpx.Request("GET", base_url))
+        self._origin = _origin_of(httpx.URL(base_url))
         self._headers = headers
         self._timeout = httpx.Timeout(timeout).as_dict()
+        # The client the exchange goes through; set by the client that uses this.
+        self.http: httpx.Client | httpx.AsyncClient | None = None
         # The token and when to renew it, replaced together so that a read without the lock
         # never pairs one token with another's renewal time.
         self._current: tuple[str, float] = ("", 0.0)
-        # The headers of the latest tokens, and of a request marked before the first exchange:
-        # a request carrying another header carries a caller's own credentials.
-        self._issued: list[str] = ["Bearer "]
         # One exchange at a time: held while it runs.
         self._lock = threading.Lock()
         self._async_lock = asyncio.Lock()
-        # Guards _current and _issued, never across a request, so a refusal never waits for an
-        # exchange while it holds its connection.
+        # Guards _current, never across a request.
         self._state = threading.Lock()
 
-    @staticmethod
-    def _origin_of(request: httpx.Request) -> httpx.URL:
-        return request.url.copy_with(path="/", query=None, fragment=None)
-
-    def owns(self, request: httpx.Request) -> bool:
-        """Whether ``request``, as it enters the transport, was signed by this client and goes
-        to the service with one of its tokens. A redirect to another origin keeps the mark but
-        loses the header, and a request sent again with its own ``auth`` keeps the mark but
-        carries other credentials: neither is ours, so the token never leaves the service's
-        origin. The transport asks once per request, and then signs every attempt of a request
-        that is ours, however many tokens later."""
-        return (
-            bool(request.extensions.get(_SIGNED))
-            and request.headers.get("authorization") in self._issued
-            and self._origin_of(request) == self._origin
-        )
+    def _at_service(self, request: httpx.Request) -> bool:
+        return _origin_of(request.url) == self._origin
 
     def _fresh(self) -> str | None:
         """The current token, or None when it is due for renewal."""
         token, renew_at = self._current
         return token if _retry.monotonic() < renew_at else None
 
-    def refused(self, request: httpx.Request) -> bool:
-        """The service refused the token ``request`` carries: drop it, unless another request
-        already replaced it, so that concurrent refusals lead to one exchange. A request with
-        other credentials carries no token of ours and drops nothing. Returns whether the
-        refused token was the current one."""
-        bearer = request.headers.get("authorization")
+    def _ours(self, response: httpx.Response, token: str) -> bool:
+        """Whether a 401 refuses the token this flow sent to the service; a redirect target's
+        401 does not."""
+        sent = response.request
+        return self._at_service(sent) and sent.headers.get("authorization") == f"Bearer {token}"
+
+    def _drop(self, token: str) -> bool:
+        """Drop a refused token, unless another request already replaced it, so that
+        concurrent refusals lead to one exchange; whether it was the current one."""
         with self._state:
-            token, _ = self._current
-            if not token or bearer != f"Bearer {token}":
+            if self._current[0] != token:
                 return False
             self._current = (token, 0.0)
             return True
@@ -137,7 +216,7 @@ class _AgentToken(httpx.Auth):
             self._url,
             data=form,
             headers=self._headers,
-            extensions={"timeout": self._timeout, _retry.EXCHANGE: True},
+            extensions={"timeout": self._timeout},
         )
 
     def _keep(self, answer: httpx.Response) -> str:
@@ -163,68 +242,98 @@ class _AgentToken(httpx.Auth):
         # shorter than twice that: each attempt then leaves with time to spare.
         renew_at = _retry.monotonic() + max(lifetime - RENEW_BEFORE, lifetime / 2)
         with self._state:
-            # Known as ours before it is used: _mark and owns read without the lock.
-            self._issued = [*self._issued[-7:], f"Bearer {token}"]
             self._current = (token, renew_at)
         return token
 
-    def renew(
-        self, request: httpx.Request, send: Callable[[httpx.Request], httpx.Response]
-    ) -> None:
-        """Before an attempt to send a request this client owns: exchange the secret again with
-        ``send`` when the token is due for renewal, and sign the request with the current token."""
+    def _token(self) -> str:
+        """The current token, exchanged again first when it is due."""
         if (token := self._fresh()) is None:
             with self._lock:
                 if (token := self._fresh()) is None:
-                    answer = send(self._exchange())
+                    assert isinstance(self.http, httpx.Client)
                     try:
-                        answer.read()
+                        answer = self.http.send(self._exchange(), auth=None, follow_redirects=False)
                     except httpx.TransportError as exc:
                         raise _unread(exc) from exc
-                    token = self._keep(_exchanged(answer))
-        request.headers["Authorization"] = f"Bearer {token}"
+                    token = self._keep(answer)
+        return token
 
-    async def arenew(
-        self, request: httpx.Request, send: Callable[[httpx.Request], Awaitable[httpx.Response]]
-    ) -> None:
-        """`renew` for the asynchronous client."""
+    async def _atoken(self) -> str:
+        """`_token` for the asynchronous client."""
         if (token := self._fresh()) is None:
             async with self._async_lock:
                 if (token := self._fresh()) is None:
-                    answer = await send(self._exchange())
+                    assert isinstance(self.http, httpx.AsyncClient)
                     try:
-                        await answer.aread()
+                        answer = await self.http.send(
+                            self._exchange(), auth=None, follow_redirects=False
+                        )
                     except httpx.TransportError as exc:
                         raise _unread(exc) from exc
-                    token = self._keep(_exchanged(answer))
-        request.headers["Authorization"] = f"Bearer {token}"
-
-    def _mark(self, request: httpx.Request) -> None:
-        """Mark a request to the service to be signed with the agent token. The transport signs
-        it before each attempt and makes any exchange itself, never following a redirect, so
-        the secret goes only to the token endpoint. A request to another origin is left as is."""
-        if self._origin_of(request) != self._origin:
-            return
-        token, _ = self._current
-        request.headers["Authorization"] = f"Bearer {token}"
-        request.extensions[_SIGNED] = True
+                    token = self._keep(answer)
+        return token
 
     def sync_auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:
-        self._mark(request)
-        yield request
+        if not self._at_service(request):
+            yield request
+            return
+        refusals = _Refusals(request)
+        token = self._token()
+        request.headers["Authorization"] = f"Bearer {token}"
+        while True:
+            response = yield request
+            if not refusals.resend(response, token, self):
+                return
+            response.read()  # frees the connection before waiting for an exchange
+            token = self._token()
+            request.headers["Authorization"] = f"Bearer {token}"
 
     async def async_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
-        self._mark(request)
-        yield request
+        if not self._at_service(request):
+            yield request
+            return
+        refusals = _Refusals(request)
+        token = await self._atoken()
+        request.headers["Authorization"] = f"Bearer {token}"
+        while True:
+            response = yield request
+            if not refusals.resend(response, token, self):
+                return
+            await response.aread()  # frees the connection before waiting for an exchange
+            token = await self._atoken()
+            request.headers["Authorization"] = f"Bearer {token}"
 
 
-def _exchanged(answer: httpx.Response) -> httpx.Response:
-    """The token endpoint's answer to an exchange, or its error."""
-    if answer.status_code >= 400:
-        raise map_error(answer)
-    return answer
+class _Refusals:
+    """The refusals of one attempt's token: whether to send the request once more."""
+
+    def __init__(self, request: httpx.Request) -> None:
+        # Decided before the request is sent: a transport may buffer content it reads.
+        self.replayable = _retry.replayable(request)
+        self.resent = False
+        self.resent_stale = False
+
+    def resend(self, response: httpx.Response, token: str, auth: _AgentToken) -> bool:
+        """After an answer to ``token``: drop it if the service refused it, and say whether to
+        send the request again. A refused token that is still the current one is replaced once;
+        one that another request already replaced costs no exchange and earns one more resend.
+        Any further refusal, or one of content that cannot be sent again, is the answer."""
+        if response.status_code != 401 or not auth._ours(response, token):
+            return False
+        current = auth._drop(token)
+        if not self.replayable or (self.resent if current else self.resent_stale):
+            return False
+        if current:
+            self.resent = True
+        else:
+            self.resent_stale = True
+        return True
+
+
+def _origin_of(url: httpx.URL) -> httpx.URL:
+    return url.copy_with(path="/", query=None, fragment=None)
 
 
 def _unread(exc: httpx.TransportError) -> TransportError:
@@ -240,33 +349,18 @@ def _auth(settings: Settings, options: dict[str, Any]) -> _AgentToken | None:
     )
 
 
-def _network(
-    sync: bool, transport: Any, retry: RetryPolicy | None, auth: _AgentToken | None
-) -> dict[str, Any]:
-    """The httpx client's transports, each wrapped in the client's retries. With an agent
-    secret, each attempt first renews the token if it is due and signs the request again, and
-    a refused token is renewed and the request sent once more.
-
-    A given transport is used as it is. Otherwise requests go direct, or through the proxy
-    that ``HTTP_PROXY``, ``HTTPS_PROXY`` or ``ALL_PROXY`` names, except to ``NO_PROXY`` hosts:
-    httpx applies those variables only to transports it builds itself, and the client builds
-    its own so that it can retry.
-    """
-    policy = retry or RetryPolicy()
-
-    def wrap(inner: Any) -> Any:
-        if sync:
-            return RetryTransport(inner, policy, auth)
-        return AsyncRetryTransport(inner, policy, auth)
-
+def _network(sync: bool, transport: Any) -> dict[str, Any]:
+    """The httpx client's transports. A given transport is used as it is. Otherwise requests
+    go direct, or through the proxy that ``HTTP_PROXY``, ``HTTPS_PROXY`` or ``ALL_PROXY``
+    names, except to ``NO_PROXY`` hosts, whatever ``trust_env`` the client was given."""
     if transport is not None:
-        return {"transport": wrap(transport)}
+        return {"transport": transport}
     make: Any = httpx.HTTPTransport if sync else httpx.AsyncHTTPTransport
     # A pattern without a proxy (from NO_PROXY) falls back to the direct transport.
     mounts = {
-        pattern: url and wrap(make(proxy=url)) for pattern, url in get_environment_proxies().items()
+        pattern: url and make(proxy=url) for pattern, url in get_environment_proxies().items()
     }
-    return {"transport": wrap(make()), "mounts": mounts}
+    return {"transport": make(), "mounts": mounts}
 
 
 def _qualify(settings: Settings, name: str) -> str:
@@ -280,13 +374,9 @@ def _qualify(settings: Settings, name: str) -> str:
 
 
 def _session(http: httpx.Client | httpx.AsyncClient, response: httpx.Response) -> None:
-    """Send the CSRF token a sign-in issued with every later request; httpx keeps the cookie.
-    An agent token refused again, or on content that could not be sent again, is exchanged
-    again on the next request."""
+    """Send the CSRF token a sign-in issued with every later request; httpx keeps the cookie."""
     if token := response.headers.get("x-csrf-token"):
         http.headers["X-Csrf-Token"] = token
-    if response.status_code == 401 and isinstance(http.auth, _AgentToken):
-        http.auth.refused(response.request)
 
 
 class Client(_GeneratedClient):
@@ -359,12 +449,15 @@ class Client(_GeneratedClient):
         )
         options = _options(self.settings.api_key, self.settings.endpoint, timeout)
         auth = _auth(self.settings, options)
-        self.http = httpx.Client(
+        self.http: httpx.Client = _HTTP(
+            retry=retry or RetryPolicy(),
             **options,
-            **_network(True, transport, retry, auth),
+            **_network(True, transport),
             auth=auth,
             event_hooks={"response": [self._on_response]},
         )
+        if auth is not None:
+            auth.http = self.http
         connection = _Connection(base_url=options["base_url"]).set_httpx_client(self.http)
         super().__init__(connection)
         self.indexes = Indexes(connection)
@@ -416,9 +509,6 @@ class Client(_GeneratedClient):
 
     def _on_response(self, response: httpx.Response) -> None:
         _session(self.http, response)
-        if response.status_code >= 400:
-            response.read()
-            raise map_error(response)
 
     def close(self) -> None:
         """Close the client's connections."""
@@ -464,12 +554,15 @@ class AsyncClient(_GeneratedAsyncClient):
         )
         options = _options(self.settings.api_key, self.settings.endpoint, timeout)
         auth = _auth(self.settings, options)
-        self.http = httpx.AsyncClient(
+        self.http: httpx.AsyncClient = _AsyncHTTP(
+            retry=retry or RetryPolicy(),
             **options,
-            **_network(False, transport, retry, auth),
+            **_network(False, transport),
             auth=auth,
             event_hooks={"response": [self._on_response]},
         )
+        if auth is not None:
+            auth.http = self.http
         connection = _Connection(base_url=options["base_url"]).set_async_httpx_client(self.http)
         super().__init__(connection)
         self.indexes = AsyncIndexes(connection)
@@ -521,9 +614,6 @@ class AsyncClient(_GeneratedAsyncClient):
 
     async def _on_response(self, response: httpx.Response) -> None:
         _session(self.http, response)
-        if response.status_code >= 400:
-            await response.aread()
-            raise map_error(response)
 
     async def aclose(self) -> None:
         """Close the client's connections."""

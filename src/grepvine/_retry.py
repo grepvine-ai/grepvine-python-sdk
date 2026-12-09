@@ -1,4 +1,5 @@
-"""Retries in the HTTPX transport, so a retried request is the same request."""
+"""Retry decisions for the clients' ``send``, which retries the same request: every attempt
+goes through authentication again, so it is signed as it is sent."""
 
 from __future__ import annotations
 
@@ -6,11 +7,7 @@ import asyncio
 import random
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Protocol
 
 import httpx
 from httpx._content import AsyncIteratorByteStream, IteratorByteStream
@@ -24,11 +21,9 @@ async_sleep = asyncio.sleep
 monotonic = time.monotonic
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-# Set while a request sends content read from a stream that cannot be read again.
-_one_way: ContextVar[bool] = ContextVar("grepvine_one_way", default=False)
-# Marks a token exchange: it is retried like any request even while one-way content waits for
-# it, since the exchange sends none of that content.
-EXCHANGE = "grepvine_exchange"
+# Marks a request whose content put reads from a stream that cannot be read again: it is sent
+# once. A request extension, so that a token exchange made for it is still retried.
+ONE_WAY = "grepvine_one_way"
 ONE_WAY_FAILED = (
     "the content was read from a stream and cannot be sent again; call put again, or pass "
     "bytes, a Path or a seekable file so that a failed attempt can be retried"
@@ -67,14 +62,10 @@ def _one_shot(stream: object) -> bool:
     return False
 
 
-@contextmanager
-def one_way() -> Iterator[None]:
-    """Send the requests made inside once: their content cannot be read a second time."""
-    token = _one_way.set(True)
-    try:
-        yield
-    finally:
-        _one_way.reset(token)
+def replayable(request: httpx.Request) -> bool:
+    """Whether the request's content can be sent again: not put's stream, nor content httpx
+    can read only once. Decided before the request is first sent."""
+    return not request.extensions.get(ONE_WAY) and not _one_shot(request.stream)
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,12 +113,9 @@ class _Attempts:
         self.request = request
         self.attempt = 1
         self.throttled = 0.0
-        self.resent = False
-        self.resent_stale = False
         # Content given to put as a stream, or to ``http`` as content httpx can read only once.
-        exchange = bool(request.extensions.get(EXCHANGE))
-        self.put_stream = _one_way.get() and not exchange
-        self.one_way = self.put_stream or (_one_shot(request.stream) and not exchange)
+        self.put_stream = bool(request.extensions.get(ONE_WAY))
+        self.one_way = not replayable(request)
         # Every write carries an idempotency key, and every attempt carries the same one.
         if request.method not in _SAFE_METHODS and "idempotency-key" not in request.headers:
             request.headers["Idempotency-Key"] = uuid.uuid4().hex
@@ -143,24 +131,6 @@ class _Attempts:
         self.attempt += 1
         return self.policy._backoff(self.attempt - 1)
 
-    def resend_refused(self, response: httpx.Response, signer: Signer | None) -> bool:
-        """Whether to send the request, signed by ``signer``, once more after the service
-        refused its token, with the current one; it is not counted as an attempt. A refused
-        token that is still the current one is replaced once; a refused token that another
-        request already replaced costs no exchange and is retried once more on top. Any further
-        refusal is answered."""
-        if response.status_code != 401 or signer is None or self.one_way:
-            return False
-        if signer.refused(self.request):
-            if self.resent:
-                return False
-            self.resent = True
-        else:
-            if self.resent_stale:
-                return False
-            self.resent_stale = True
-        return True
-
     def after_response(self, response: httpx.Response) -> float | None:
         if self.one_way:
             return None
@@ -174,93 +144,3 @@ class _Attempts:
             self.attempt += 1
             return self.policy._backoff(self.attempt - 1)
         return None
-
-
-class Signer(Protocol):
-    """Signs requests with a short-lived token: before each attempt, retries included, and
-    once more after the service refused the token."""
-
-    def owns(self, request: httpx.Request) -> bool:
-        """Whether the request, as it enters the transport, is one to sign."""
-
-    def renew(
-        self, request: httpx.Request, send: Callable[[httpx.Request], httpx.Response]
-    ) -> None:
-        """Renew the token if it is due, sending the exchange with ``send``, and sign."""
-
-    async def arenew(
-        self, request: httpx.Request, send: Callable[[httpx.Request], Awaitable[httpx.Response]]
-    ) -> None:
-        """`renew` for the asynchronous transport."""
-
-    def refused(self, request: httpx.Request) -> bool:
-        """Drop the token the service refused, unless it was already replaced; whether it was
-        the current one."""
-
-
-class RetryTransport(httpx.BaseTransport):
-    def __init__(
-        self, inner: httpx.BaseTransport, policy: RetryPolicy, signer: Signer | None = None
-    ) -> None:
-        self._inner = inner
-        self._policy = policy
-        self._signer = signer
-
-    def handle_request(self, request: httpx.Request) -> httpx.Response:
-        attempts = _Attempts(self._policy, request)
-        # Decided once: every attempt of a request the signer owns is signed again.
-        signer = self._signer if self._signer and self._signer.owns(request) else None
-        while True:
-            if signer is not None:
-                signer.renew(request, self.handle_request)
-            try:
-                response = self._inner.handle_request(request)
-            except httpx.TransportError as exc:
-                delay = attempts.after_failure(exc)
-            else:
-                if attempts.resend_refused(response, signer):
-                    response.close()
-                    continue
-                if (delay_or_none := attempts.after_response(response)) is None:
-                    return response
-                delay = delay_or_none
-                response.close()
-            sleep(delay)
-
-    def close(self) -> None:
-        self._inner.close()
-
-
-class AsyncRetryTransport(httpx.AsyncBaseTransport):
-    def __init__(
-        self,
-        inner: httpx.AsyncBaseTransport,
-        policy: RetryPolicy,
-        signer: Signer | None = None,
-    ) -> None:
-        self._inner = inner
-        self._policy = policy
-        self._signer = signer
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        attempts = _Attempts(self._policy, request)
-        signer = self._signer if self._signer and self._signer.owns(request) else None
-        while True:
-            if signer is not None:
-                await signer.arenew(request, self.handle_async_request)
-            try:
-                response = await self._inner.handle_async_request(request)
-            except httpx.TransportError as exc:
-                delay = attempts.after_failure(exc)
-            else:
-                if attempts.resend_refused(response, signer):
-                    await response.aclose()
-                    continue
-                if (delay_or_none := attempts.after_response(response)) is None:
-                    return response
-                delay = delay_or_none
-                await response.aclose()
-            await async_sleep(delay)
-
-    async def aclose(self) -> None:
-        await self._inner.aclose()
