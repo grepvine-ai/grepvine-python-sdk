@@ -86,7 +86,7 @@ class _HTTP(httpx.Client):
             if len(history) > self.max_redirects:
                 raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
             request = response.next_request
-            stayed = stayed and _origin_of(request.url) == origin
+            stayed = _redirect(self, request, auth, stayed and _origin_of(request.url) == origin)
             auth = _redirected_auth(self, auth, stayed)
 
     def _hop(
@@ -139,7 +139,7 @@ class _AsyncHTTP(httpx.AsyncClient):
             if len(history) > self.max_redirects:
                 raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
             request = response.next_request
-            stayed = stayed and _origin_of(request.url) == origin
+            stayed = _redirect(self, request, auth, stayed and _origin_of(request.url) == origin)
             auth = _redirected_auth(self, auth, stayed)
 
     async def _hop(
@@ -173,6 +173,28 @@ def _follows(
     return follow_redirects
 
 
+def _agent_signs(
+    client: httpx.Client | httpx.AsyncClient, auth: AuthTypes | UseClientDefault | None
+) -> bool:
+    """Whether the agent token signs a request sent with ``auth``."""
+    return isinstance(auth, UseClientDefault) and isinstance(client.auth, _AgentToken)
+
+
+def _redirect(
+    client: httpx.Client | httpx.AsyncClient,
+    request: httpx.Request,
+    auth: AuthTypes | UseClientDefault | None,
+    stayed: bool,
+) -> bool:
+    """Prepare a redirect's next hop; whether the chain has stayed on the service's origin.
+    httpx keeps the Authorization header on an upgrade from http to https of the same host,
+    but a hop that leaves the origin is never signed again, so the agent token it would carry
+    is dropped: it could expire or be refused with no renewal."""
+    if not stayed and _agent_signs(client, auth):
+        request.headers.pop("Authorization", None)
+    return stayed
+
+
 def _redirected_auth(
     client: httpx.Client | httpx.AsyncClient,
     auth: AuthTypes | UseClientDefault | None,
@@ -184,7 +206,7 @@ def _redirected_auth(
     too, so that a retried hop carries a token still good when it is sent, but only while the
     whole chain has stayed on the service's origin: a hop that comes back from another host is
     not signed."""
-    if stayed and isinstance(auth, UseClientDefault) and isinstance(client.auth, _AgentToken):
+    if stayed and _agent_signs(client, auth):
         return auth
     return httpx.Auth()
 
@@ -288,6 +310,9 @@ class _AgentToken(httpx.Auth):
         self._current: tuple[str, float] = ("", 0.0)
         # One exchange at a time: held while it runs.
         self._lock = threading.Lock()
+        # The error of the last exchange that failed: requests that waited for that exchange
+        # raise it too, instead of each repeating the exchange in turn.
+        self._failed: Exception | None = None
         self._async_lock = asyncio.Lock()
         # Guards _current, never across a request.
         self._state = threading.Lock()
@@ -351,27 +376,46 @@ class _AgentToken(httpx.Auth):
     def _token(self) -> str:
         """The current token, exchanged again first when it is due."""
         if (token := self._fresh()) is None:
+            failed = self._failed
             with self._lock:
                 if (token := self._fresh()) is None:
+                    self._raise_if_failed_since(failed)
                     try:
-                        answer = self.http.send(self._exchange(), auth=None, follow_redirects=False)
-                    except httpx.TransportError as exc:
-                        raise _unread(exc) from exc
-                    token = self._keep(answer)
+                        try:
+                            answer = self.http.send(
+                                self._exchange(), auth=None, follow_redirects=False
+                            )
+                        except httpx.TransportError as exc:
+                            raise _unread(exc) from exc
+                        token = self._keep(answer)
+                    except Exception as exc:
+                        self._failed = exc
+                        raise
         return token
+
+    def _raise_if_failed_since(self, failed: Exception | None) -> None:
+        """Raise the error of an exchange that failed while this request waited for it."""
+        if self._failed is not None and self._failed is not failed:
+            raise self._failed
 
     async def _atoken(self) -> str:
         """`_token` for the asynchronous client."""
         if (token := self._fresh()) is None:
+            failed = self._failed
             async with self._async_lock:
                 if (token := self._fresh()) is None:
+                    self._raise_if_failed_since(failed)
                     try:
-                        answer = await self.http.send(
-                            self._exchange(), auth=None, follow_redirects=False
-                        )
-                    except httpx.TransportError as exc:
-                        raise _unread(exc) from exc
-                    token = self._keep(answer)
+                        try:
+                            answer = await self.http.send(
+                                self._exchange(), auth=None, follow_redirects=False
+                            )
+                        except httpx.TransportError as exc:
+                            raise _unread(exc) from exc
+                        token = self._keep(answer)
+                    except Exception as exc:
+                        self._failed = exc
+                        raise
         return token
 
     def sync_auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:

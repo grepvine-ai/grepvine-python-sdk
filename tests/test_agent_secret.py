@@ -790,6 +790,91 @@ async def test_tasks_share_one_exchange() -> None:
     assert agent.bearers() == ["Bearer gvt_1"] * 8
 
 
+async def test_an_upgrade_to_https_drops_the_token(kind: str) -> None:
+    # httpx keeps Authorization on a redirect from http to https of the same host, but the hop
+    # has left the service's origin and is never signed again: it goes without the token.
+    agent = Agent()
+    upgraded = "https://api.grepvine.ai/v1/organizations/acme/indexes/docs"
+    agent.answers = [httpx.Response(307, headers={"Location": upgraded})]
+    async with connect(
+        kind, agent.service, api_key=None, agent_secret=SECRET, endpoint="http://api.grepvine.ai"
+    ) as fx:
+        with pytest.raises(grepvine.AuthenticationError):
+            await fx.run(
+                fx.client.http.get("/organizations/acme/indexes/docs", follow_redirects=True)
+            )
+    assert agent.bearers() == ["Bearer gvt_1", None]
+    assert agent.tokens == 1
+
+
+def failing_exchange(exchanges: list[float]) -> Callable[[httpx.Request], httpx.Response]:
+    """A token endpoint that answers invalid_client; other requests succeed."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            exchanges.append(time.monotonic())
+            return error(401, "invalid_client", "the agent secret is not valid")
+        return httpx.Response(200, json=index_json())
+
+    return answer
+
+
+def test_threads_waiting_on_a_failed_exchange_share_its_error() -> None:
+    # Threads that waited for an exchange that failed raise its error, instead of each
+    # repeating the exchange in turn; a later request exchanges again.
+    exchanges: list[float] = []
+    answer = failing_exchange(exchanges)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            time.sleep(0.1)
+        return answer(request)
+
+    errors: list[BaseException] = []
+    with grepvine.Client(
+        agent_secret=SECRET, trust_env=False, transport=httpx.MockTransport(handle)
+    ) as client:
+
+        def run() -> None:
+            try:
+                client.indexes.get("acme", "docs")
+            except BaseException as exc:  # noqa: BLE001 - checked below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=run) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert len(exchanges) == 1
+        with pytest.raises(grepvine.AuthenticationError):
+            client.indexes.get("acme", "docs")
+    assert len(exchanges) == 2
+    assert [type(e) for e in errors] == [grepvine.AuthenticationError] * 8
+
+
+async def test_tasks_waiting_on_a_failed_exchange_share_its_error() -> None:
+    exchanges: list[float] = []
+    answer = failing_exchange(exchanges)
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            await asyncio.sleep(0.05)
+        return answer(request)
+
+    async with grepvine.AsyncClient(
+        agent_secret=SECRET, trust_env=False, transport=httpx.MockTransport(handle)
+    ) as client:
+        results = await asyncio.gather(
+            *(client.indexes.get("acme", "docs") for _ in range(8)), return_exceptions=True
+        )
+        assert len(exchanges) == 1
+        with pytest.raises(grepvine.AuthenticationError):
+            await client.indexes.get("acme", "docs")
+    assert len(exchanges) == 2
+    assert [type(r) for r in results] == [grepvine.AuthenticationError] * 8
+
+
 def test_environment_secret_wins_over_a_file_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

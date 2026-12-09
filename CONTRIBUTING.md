@@ -117,7 +117,9 @@ redirects one hop at a time and retries a failed hop on its own, so a write
 answered with a redirect is never sent again. Like httpx, it keeps the
 client's auth only while the chain stays on the service's origin; once a hop
 leaves it, every later hop goes with no auth at all (`_redirected_auth`), so
-neither the token nor a user name and password in a `Location` is sent. It retries only errors a
+neither the token nor a user name and password in a `Location` is sent. A hop
+from http to https of the same host has left the origin too: httpx keeps its
+`Authorization`, so `_redirect` drops the token it would carry unsigned. It retries only errors a
 transport raised: `_network` wraps each transport to mark them, so the same
 error raised by an event hook stops the request. Content is sent again only
 when httpx can read it again (`_retry.replayable`): bytes, a form or JSON, a
