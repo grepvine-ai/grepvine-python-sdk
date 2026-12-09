@@ -27,6 +27,9 @@ ONE_WAY = "grepvine_one_way"
 _FROM_TRANSPORT = "_grepvine_from_transport"
 # Where a file given as content started, recorded before the request is first sent.
 _BODY_START = "grepvine_body_start"
+# A request extension: send the request once, with no retry and no wait after a 429. An early
+# renewal of the agent token uses it, so that its failure comes while the token can be kept.
+SINGLE = "grepvine_single_attempt"
 ONE_WAY_FAILED = (
     "the content was read from a stream and cannot be sent again; call put again, or pass "
     "bytes, a Path or a seekable file so that a failed attempt can be retried"
@@ -172,11 +175,14 @@ class _Attempts:
         # Content given to put as a stream, or to ``http`` as content httpx can read only once.
         self.put_stream = bool(request.extensions.get(ONE_WAY))
         self.one_way = not replayable(request)
+        self.single = bool(request.extensions.get(SINGLE))
         # Every write carries an idempotency key, and every attempt carries the same one.
         if request.method not in _SAFE_METHODS and "idempotency-key" not in request.headers:
             request.headers["Idempotency-Key"] = uuid.uuid4().hex
 
     def after_failure(self, exc: httpx.TransportError) -> float:
+        if self.single:
+            raise TransportError(f"the request failed: {exc}", cause=exc) from exc
         if self.one_way:
             why = ONE_WAY_FAILED if self.put_stream else ONE_SHOT_FAILED
             raise TransportError(f"the request failed: {exc}; {why}", cause=exc) from exc
@@ -188,7 +194,7 @@ class _Attempts:
         return self.policy._backoff(self.attempt - 1)
 
     def after_response(self, response: httpx.Response) -> float | None:
-        if self.one_way:
+        if self.one_way or self.single:
             return None
         if response.status_code == 429:
             delay = self.policy._retry_after(response)

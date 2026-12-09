@@ -15,7 +15,8 @@ import httpx
 import pytest
 
 import grepvine
-from tests.conftest import Clock, Service, connect, error, index_json
+from grepvine import _retry
+from tests.conftest import Clock, CutOff, Service, connect, error, index_json
 
 pytestmark = pytest.mark.anyio
 SECRET = "gvs_0123456789abcdefghij"
@@ -275,7 +276,7 @@ async def test_a_request_outliving_many_tokens_is_still_signed_with_the_current_
         def nine_tokens_later() -> httpx.Response:
             for n in range(9):
                 body = {"access_token": f"gvt_r{n}", "expires_in": 900}
-                auth._keep(httpx.Response(200, json=body))
+                auth._keep(httpx.Response(200, json=body), _retry.monotonic())
             agent.refuse = "Bearer gvt_1"
             return error(503, "unavailable")
 
@@ -387,7 +388,10 @@ async def test_a_refusal_of_a_replaced_token_does_not_use_up_the_resend(kind: st
         auth = fx.client.http.auth
 
         def replaced_and_revoked() -> httpx.Response:
-            auth._keep(httpx.Response(200, json={"access_token": "gvt_x", "expires_in": 900}))
+            auth._keep(
+                httpx.Response(200, json={"access_token": "gvt_x", "expires_in": 900}),
+                _retry.monotonic(),
+            )
             agent.refuse = "Bearer gvt_x"
             return error(401, "unauthenticated")
 
@@ -449,7 +453,10 @@ async def test_a_refusal_of_a_replaced_token_earns_one_extra_resend_only(kind: s
 
         def replaced(name: str) -> Callable[[], httpx.Response]:
             def answer() -> httpx.Response:
-                auth._keep(httpx.Response(200, json={"access_token": name, "expires_in": 900}))
+                auth._keep(
+                    httpx.Response(200, json={"access_token": name, "expires_in": 900}),
+                    _retry.monotonic(),
+                )
                 return error(401, "unauthenticated")
 
             return answer
@@ -831,6 +838,65 @@ async def test_after_two_failed_renewals_the_token_is_kept_without_trying(
         await get(fx)
     assert len(agent.exchange_timeouts) == 4
     assert agent.bearers() == ["Bearer gvt_1"] * 5 + ["Bearer gvt_2"]
+
+
+async def test_an_early_renewal_is_one_attempt_bounded_by_the_time_left(
+    kind: str, clock: Clock
+) -> None:
+    # While the token can be kept, renewing it is one attempt, with no wait after a 429, and
+    # its time limit is the time left until the token's last minute: its failure comes while
+    # the token can still be sent.
+    agent = Agent()
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET, timeout=60) as fx:
+        await get(fx)
+        clock.now += 800  # 40 seconds before the last minute
+        agent.exchanges = [error(503, "unavailable")]
+        await get(fx)
+        agent.exchanges = [error(429, "rate_limited", **{"Retry-After": "30"})]
+        await get(fx)
+    assert agent.exchange_timeouts[1:] == [httpx.Timeout(40.0).as_dict()] * 2
+    assert clock.sleeps == []
+    assert agent.bearers() == ["Bearer gvt_1"] * 3
+
+
+async def test_a_refusal_cut_off_is_a_transport_error(kind: str) -> None:
+    agent = Agent()
+    agent.answers = [httpx.Response(401, stream=CutOff())]
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        with pytest.raises(grepvine.TransportError, match="the answer could not be read"):
+            await get(fx)
+
+
+async def test_an_exchange_in_the_last_minute_is_retried(kind: str, clock: Clock) -> None:
+    agent = Agent()
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        clock.now += 841
+        agent.exchanges = [error(503, "unavailable")]
+        await get(fx)
+    assert len(agent.exchange_timeouts) == 3
+    assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_2"]
+
+
+def test_a_token_lifetime_is_counted_from_the_exchange_send(clock: Clock) -> None:
+    # A slow answer does not shift the token's times past the service's.
+    answers = iter([20.0])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        clock.now += next(answers, 0.0)  # the answer takes this long
+        if request.url.path == "/oauth/token":
+            return httpx.Response(200, json={"access_token": "gvt_1", "expires_in": 900})
+        return httpx.Response(200, json=index_json())
+
+    with grepvine.Client(
+        agent_secret=SECRET, trust_env=False, transport=httpx.MockTransport(handle)
+    ) as client:
+        sent = clock.now
+        client.indexes.get("acme", "docs")
+        auth = client.http.auth
+        assert isinstance(auth, grepvine._client._AgentToken)
+        _, renew_at, keep_until = auth._current
+    assert (renew_at, keep_until) == (sent + 720, sent + 840)
 
 
 async def test_a_failed_renewal_is_raised_in_the_last_minute(kind: str, clock: Clock) -> None:

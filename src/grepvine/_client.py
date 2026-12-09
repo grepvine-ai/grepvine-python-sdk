@@ -90,7 +90,10 @@ class _HTTP(httpx.Client):
             if not follow or response.next_request is None:
                 response.history = history
                 return _finish(response, stream)
-            response.read()
+            try:
+                response.read()
+            except httpx.TransportError as exc:
+                raise _cut_off(exc) from exc
             history.append(response)
             if len(history) > self.max_redirects:
                 raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
@@ -143,7 +146,10 @@ class _AsyncHTTP(httpx.AsyncClient):
             if not follow or response.next_request is None:
                 response.history = history
                 return await _afinish(response, stream)
-            await response.aread()
+            try:
+                await response.aread()
+            except httpx.TransportError as exc:
+                raise _cut_off(exc) from exc
             history.append(response)
             if len(history) > self.max_redirects:
                 raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
@@ -366,17 +372,28 @@ class _AgentToken(httpx.Auth):
             return True
 
     def _exchange(self) -> httpx.Request:
+        """The exchange's request. While the current token can be kept, renewing it early is
+        one attempt, with no wait after a 429 and each phase limited to the time left until
+        the token can no longer be kept: a failure then leaves that token in use. Otherwise
+        the exchange is retried like any other request."""
         form = {"grant_type": "client_credentials", "client_secret": self._secret}
+        extensions: dict[str, Any] = {"timeout": self._timeout}
+        left = self._current[2] - _retry.monotonic()
+        if left > 0:
+            extensions = {
+                "timeout": {
+                    k: left if v is None else min(v, left) for k, v in self._timeout.items()
+                },
+                _retry.SINGLE: True,
+            }
         return httpx.Request(
-            "POST",
-            self._url,
-            data=form,
-            headers=self._headers,
-            extensions={"timeout": self._timeout},
+            "POST", self._url, data=form, headers=self._headers, extensions=extensions
         )
 
-    def _keep(self, answer: httpx.Response) -> str:
-        """Keep the token of a successful exchange, and return it."""
+    def _keep(self, answer: httpx.Response, sent: float) -> str:
+        """Keep the token of a successful exchange sent at ``sent``, and return it. Its
+        lifetime is counted from the send, so that a slow answer does not shift its times
+        past the service's."""
         try:
             body = answer.json()
         except ValueError:
@@ -399,10 +416,9 @@ class _AgentToken(httpx.Auth):
             )
         # Renewed once less than RENEW_BEFORE seconds are left, or half the lifetime of a token
         # shorter than twice that: each attempt then leaves with time to spare.
-        now = _retry.monotonic()
-        renew_at = now + max(lifetime - RENEW_BEFORE, lifetime / 2)
+        renew_at = sent + max(lifetime - RENEW_BEFORE, lifetime / 2)
         with self._state:
-            self._current = (token, renew_at, now + lifetime - KEEP_ON_FAILURE)
+            self._current = (token, renew_at, sent + lifetime - KEEP_ON_FAILURE)
         self._failures = 0
         return token
 
@@ -416,13 +432,14 @@ class _AgentToken(httpx.Auth):
                         # The exchange this request waited for failed: share its outcome.
                         return self._after_failure(self._failed, ran=False)
                     try:
+                        sent = _retry.monotonic()
                         try:
                             answer = self.http.send(
                                 self._exchange(), auth=None, follow_redirects=False
                             )
                         except httpx.TransportError as exc:
                             raise _unread(exc) from exc
-                        token = self._keep(answer)
+                        token = self._keep(answer, sent)
                     except Exception as exc:
                         self._failed = exc
                         self._failures += 1
@@ -439,13 +456,14 @@ class _AgentToken(httpx.Auth):
                         # The exchange this request waited for failed: share its outcome.
                         return self._after_failure(self._failed, ran=False)
                     try:
+                        sent = _retry.monotonic()
                         try:
                             answer = await self.http.send(
                                 self._exchange(), auth=None, follow_redirects=False
                             )
                         except httpx.TransportError as exc:
                             raise _unread(exc) from exc
-                        token = self._keep(answer)
+                        token = self._keep(answer, sent)
                     except Exception as exc:
                         self._failed = exc
                         self._failures += 1
@@ -463,7 +481,10 @@ class _AgentToken(httpx.Auth):
             response = yield request
             if not refusals.resend(response, token, self):
                 return
-            response.read()  # frees the connection before waiting for an exchange
+            try:
+                response.read()  # frees the connection before waiting for an exchange
+            except httpx.TransportError as exc:
+                raise _cut_off(exc) from exc
             token = self._token()
             request.headers["Authorization"] = f"Bearer {token}"
             _retry.rewind(request)
@@ -481,7 +502,10 @@ class _AgentToken(httpx.Auth):
             response = yield request
             if not refusals.resend(response, token, self):
                 return
-            await response.aread()  # frees the connection before waiting for an exchange
+            try:
+                await response.aread()  # frees the connection before waiting for an exchange
+            except httpx.TransportError as exc:
+                raise _cut_off(exc) from exc
             token = await self._atoken()
             request.headers["Authorization"] = f"Bearer {token}"
             _retry.rewind(request)
@@ -516,6 +540,11 @@ class _Refusals:
 def _origin_of(url: httpx.URL) -> tuple[str, str, int | None]:
     """A URL's scheme, host and port, the port filled in for http and https."""
     return url.scheme, url.host, url.port or {"http": 80, "https": 443}.get(url.scheme)
+
+
+def _cut_off(exc: httpx.TransportError) -> TransportError:
+    """An answer whose body could not be read, such as one cut off."""
+    return TransportError(f"the answer could not be read: {exc}", cause=exc)
 
 
 def _unread(exc: httpx.TransportError) -> TransportError:

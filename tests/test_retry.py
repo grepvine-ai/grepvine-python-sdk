@@ -10,7 +10,7 @@ import pytest
 
 import grepvine
 from grepvine.models import File
-from tests.conftest import Clock, Flavor, Service, connect, error, index_json
+from tests.conftest import Clock, CutOff, Flavor, Service, connect, error, index_json
 
 pytestmark = pytest.mark.anyio
 
@@ -227,3 +227,9 @@ async def test_a_redirect_url_with_credentials_does_not_replace_them(
     )
     await fx.run(fx.client.http.get("/start", follow_redirects=True))
     assert [r.headers.get("Authorization") for r in service.requests] == ["Bearer gvk_test"] * 2
+
+
+async def test_a_redirect_cut_off_is_a_transport_error(fx: Flavor, service: Service) -> None:
+    service.reply(httpx.Response(307, headers={"Location": "/v1/next"}, stream=CutOff()))
+    with pytest.raises(grepvine.TransportError, match="the answer could not be read"):
+        await fx.run(fx.client.http.get("/start", follow_redirects=True))
