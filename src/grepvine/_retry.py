@@ -39,6 +39,14 @@ ONE_SHOT_FAILED = (
 )
 
 
+def _seekable(file: object) -> bool:
+    seekable = getattr(file, "seekable", None)
+    try:
+        return bool(seekable()) if callable(seekable) else False
+    except (OSError, ValueError):
+        return False
+
+
 def _one_shot(stream: object) -> bool:
     """Whether httpx can send this content only once: an iterator, such as a generator or a
     file read in chunks, or a multipart upload of a file that cannot seek back to its start.
@@ -53,7 +61,7 @@ def _one_shot(stream: object) -> bool:
         return any(
             isinstance(field, FileField)
             and not isinstance(field.file, bytes | str)
-            and not hasattr(field.file, "seek")
+            and not _seekable(field.file)
             for field in stream.fields
         )
     return False
@@ -115,6 +123,7 @@ class _Attempts:
         self.attempt = 1
         self.throttled = 0.0
         self.resent = False
+        self.resent_stale = False
         # Content given to put as a stream, or to ``http`` as content httpx can read only once.
         exchange = bool(request.extensions.get(EXCHANGE))
         self.put_stream = _one_way.get() and not exchange
@@ -136,12 +145,20 @@ class _Attempts:
 
     def resend_refused(self, response: httpx.Response, signer: Signer | None) -> bool:
         """Whether to send the request, signed by ``signer``, once more after the service
-        refused its token, with a new one. It is not counted as an attempt; a second refusal
-        is answered."""
-        if response.status_code != 401 or signer is None or self.resent or self.one_way:
+        refused its token, with the current one; it is not counted as an attempt. A refused
+        token that is still the current one is replaced once; a refused token that another
+        request already replaced costs no exchange and is retried once more on top. Any further
+        refusal is answered."""
+        if response.status_code != 401 or signer is None or self.one_way:
             return False
-        signer.refused(self.request)
-        self.resent = True
+        if signer.refused(self.request):
+            if self.resent:
+                return False
+            self.resent = True
+        else:
+            if self.resent_stale:
+                return False
+            self.resent_stale = True
         return True
 
     def after_response(self, response: httpx.Response) -> float | None:
@@ -176,8 +193,9 @@ class Signer(Protocol):
     ) -> None:
         """`renew` for the asynchronous transport."""
 
-    def refused(self, request: httpx.Request) -> None:
-        """Drop the token the service refused, unless it was already replaced."""
+    def refused(self, request: httpx.Request) -> bool:
+        """Drop the token the service refused, unless it was already replaced; whether it was
+        the current one."""
 
 
 class RetryTransport(httpx.BaseTransport):

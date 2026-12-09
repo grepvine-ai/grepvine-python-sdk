@@ -581,7 +581,7 @@ it exchanges the secret again when less than three minutes of the token's
 lifetime are left, or half of a token shorter than six minutes. When the
 service refuses a token, the client exchanges the secret again and sends the
 request once more, unless its content was read from a stream that cannot be
-read again; a second refusal raises `AuthenticationError`. Threads sharing a
+read again; a second refusal of a new token raises `AuthenticationError`. Threads sharing a
 client wait for one exchange, whose attempts have the client's `timeout` and
 are retried like any other request. The token is sent only to the service, and the secret only to its
 token endpoint: a request to another host, or redirected to one, goes without

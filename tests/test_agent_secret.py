@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs
 
 import httpx
@@ -319,6 +320,21 @@ async def test_a_refusal_does_not_wait_for_an_exchange_in_progress() -> None:
         assert auth._fresh() is None
 
 
+class _Pipe(io.RawIOBase):
+    """A raw stream that has seek, like every io object, but cannot seek."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        n = min(len(buffer), len(self._data))
+        buffer[:n], self._data = self._data[:n], self._data[n:]
+        return n
+
+
 class _Unseekable:
     """A file-like object that can be read once and cannot seek."""
 
@@ -345,6 +361,11 @@ async def test_content_is_resent_only_when_it_can_be_read_again(kind: str) -> No
         agent.refuse = agent.sent[-1]
         with pytest.raises(grepvine.AuthenticationError):
             await fx.run(fx.client.http.post(path, files={"f": ("a", _Unseekable(b"once"))}))
+        agent.refuse = None
+        agent.answers = [error(401, "unauthenticated")]
+        pipe = io.BufferedReader(_Pipe(b"piped"))
+        with pytest.raises(grepvine.AuthenticationError):
+            await fx.run(fx.client.http.post(path, files={"f": ("a", pipe)}))
     posts = [
         r.content
         for r in agent.service.requests
@@ -354,6 +375,44 @@ async def test_content_is_resent_only_when_it_can_be_read_again(kind: str) -> No
     assert [c for c in posts if c.startswith(b"chunk")] == expected
     assert sum(b"seekable" in c for c in posts) == 2
     assert sum(b"once" in c for c in posts) == 1
+    assert sum(b"piped" in c for c in posts) == 1
+
+
+async def test_a_refusal_of_a_replaced_token_does_not_use_up_the_resend(kind: str) -> None:
+    # Refused for a token another request already replaced, then for the current one, which
+    # was revoked meanwhile: the request is still sent once more with a fresh token.
+    agent = Agent()
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        auth = fx.client.http.auth
+
+        def replaced_and_revoked() -> httpx.Response:
+            auth._keep(httpx.Response(200, json={"access_token": "gvt_x", "expires_in": 900}))
+            agent.refuse = "Bearer gvt_x"
+            return error(401, "unauthenticated")
+
+        agent.answers = [replaced_and_revoked]
+        await get(fx)
+    assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_1", "Bearer gvt_x", "Bearer gvt_2"]
+
+
+async def test_a_request_is_ours_only_with_a_recent_token_to_the_service() -> None:
+    agent = Agent()
+    async with connect("sync", agent.service, api_key=None, agent_secret=SECRET) as fx:
+        fx.client.indexes.get("acme", "docs")
+        auth = fx.client.http.auth
+        for n in range(3):
+            auth._keep(httpx.Response(200, json={"access_token": f"gvt_n{n}", "expires_in": 900}))
+
+        def request(url: str, bearer: str) -> httpx.Request:
+            marked = {grepvine._client._SIGNED: True}
+            headers = {"Authorization": bearer}
+            return httpx.Request("GET", url, headers=headers, extensions=marked)
+
+        service = "https://api.grepvine.ai/v1/organizations"
+        assert auth.owns(request(service, "Bearer gvt_1"))  # three tokens back
+        assert not auth.owns(request("https://elsewhere.example/x", "Bearer gvt_1"))
+        assert not auth.owns(request(service, "Basic dTpw"))
 
 
 async def test_a_resend_is_not_counted_as_an_attempt(kind: str) -> None:

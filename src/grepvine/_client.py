@@ -117,15 +117,18 @@ class _AgentToken(httpx.Auth):
         token, renew_at = self._current
         return token if _retry.monotonic() < renew_at else None
 
-    def refused(self, request: httpx.Request) -> None:
+    def refused(self, request: httpx.Request) -> bool:
         """The service refused the token ``request`` carries: drop it, unless another request
         already replaced it, so that concurrent refusals lead to one exchange. A request with
-        other credentials carries no token of ours and drops nothing."""
+        other credentials carries no token of ours and drops nothing. Returns whether the
+        refused token was the current one."""
         bearer = request.headers.get("authorization")
         with self._state:
             token, _ = self._current
-            if token and bearer == f"Bearer {token}":
-                self._current = (token, 0.0)
+            if not token or bearer != f"Bearer {token}":
+                return False
+            self._current = (token, 0.0)
+            return True
 
     def _exchange(self) -> httpx.Request:
         form = {"grant_type": "client_credentials", "client_secret": self._secret}
@@ -160,8 +163,9 @@ class _AgentToken(httpx.Auth):
         # shorter than twice that: each attempt then leaves with time to spare.
         renew_at = _retry.monotonic() + max(lifetime - RENEW_BEFORE, lifetime / 2)
         with self._state:
-            self._current = (token, renew_at)
+            # Known as ours before it is used: _mark and owns read without the lock.
             self._issued = [*self._issued[-7:], f"Bearer {token}"]
+            self._current = (token, renew_at)
         return token
 
     def renew(
