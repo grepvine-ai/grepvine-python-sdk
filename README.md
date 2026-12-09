@@ -585,9 +585,8 @@ read again; a second refusal of a new token raises `AuthenticationError`. Thread
 client wait for one exchange, whose attempts have the client's `timeout` and
 are retried like any other request, except a renewal while the current token
 can still be used: that is one attempt, which does not wait after a 429 and
-whose timeouts are cut to the time left before the token's last minute; if it
-fails once the token can no longer be used, the client exchanges again with
-retries. When that exchange
+whose timeouts are cut to the time left before the token's last minute; if it fails
+more than half a minute past that, the client exchanges again with retries. When that exchange
 fails, they go on with the current token while more than a minute of its
 lifetime is left, and log a
 warning to the `grepvine` logger; otherwise, or for a token the service

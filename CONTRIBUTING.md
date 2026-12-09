@@ -134,8 +134,9 @@ exchange goes through the same client with `auth=None` and
 secret goes only to the token endpoint. A renewal while the current token can still be kept
 carries the `_retry.SINGLE` extension, one attempt with no wait after a 429,
 and timeouts cut to the time it can still be kept, so that its failure leaves
-the token in use; if it fails once the token can no longer be kept, `_token`
-exchanges at once with retries (`_after_failure` returns None). `send` raises the SDK's error for the
+the token in use, for `EARLY_GRACE` seconds past that limit too; if it fails
+later, or after a refusal dropped the token, `_token` exchanges at once with
+retries (`_after_failure` returns None). `send` raises the SDK's error for the
 final answer, before the operation decodes it, so methods return only
 successful answers; a response hook would run inside each attempt, before the
 auth step could refresh a refused token. The helpers keep the names the TypeScript SDK uses

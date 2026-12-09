@@ -912,13 +912,28 @@ async def renew_through(kind: str, clock: Clock, renewal: Renewal) -> None:
             await aclient.indexes.get("acme", "docs")
 
 
-async def test_an_early_renewal_timed_out_at_the_last_minute_exchanges_in_full(
+async def test_an_early_renewal_timed_out_at_its_limit_keeps_the_token(
     kind: str, clock: Clock
 ) -> None:
-    # Its time limit ends where the token can no longer be kept: the request then exchanges
-    # with retries, instead of raising the single attempt's failure.
+    # Its time limit ends where the token can no longer be kept: a failure there still
+    # leaves the token in use.
     def early(auth: Any) -> httpx.Response:
         clock.now += 40
+        raise httpx.ReadTimeout("timed out")
+
+    renewal = Renewal(early)
+    await renew_through(kind, clock, renewal)
+    assert renewal.single == [False, True]
+    assert renewal.tokens == 1
+
+
+async def test_an_early_renewal_failed_well_past_its_limit_exchanges_in_full(
+    kind: str, clock: Clock
+) -> None:
+    # A failure more than half a minute into the token's last minute is followed by an
+    # exchange with retries, instead of raising the single attempt's failure.
+    def early(auth: Any) -> httpx.Response:
+        clock.now += 71
         raise httpx.ReadTimeout("timed out")
 
     renewal = Renewal(early)

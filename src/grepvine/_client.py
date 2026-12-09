@@ -42,6 +42,9 @@ KEEP_ON_FAILURE: Final = 60.0
 # until it can no longer be kept, so that an outage of the token endpoint does not make every
 # request wait for an exchange that fails.
 RENEWAL_TRIES: Final = 2
+# An early renewal's timeouts end where the token can no longer be kept, so its failure can
+# come a little later: the token is still kept then, while this much of the floor is left.
+EARLY_GRACE: Final = KEEP_ON_FAILURE / 2
 _log = logging.getLogger("grepvine")
 __all__ = ["AsyncClient", "Client", "default_client", "index", "set_default_client"]
 
@@ -348,11 +351,14 @@ class _AgentToken(httpx.Auth):
             return token
         return None
 
-    def _kept(self) -> str | None:
+    def _kept(self, grace: float = 0.0) -> str | None:
         """The current token while it can be kept after a failed renewal: more than
-        KEEP_ON_FAILURE seconds of its lifetime are left and the service has not refused it."""
+        KEEP_ON_FAILURE seconds of its lifetime are left, or ``grace`` seconds less, and the
+        service has not refused it."""
         token, _, keep_until = self._current
-        return token if _retry.monotonic() < keep_until else None
+        if keep_until and _retry.monotonic() < keep_until + grace:
+            return token
+        return None
 
     def _after_wait(self, failed: tuple[Exception, bool] | None) -> str | None:
         """The outcome of an exchange that failed while this request waited for it, or None
@@ -362,7 +368,7 @@ class _AgentToken(httpx.Auth):
         if self._failed is None or self._failed is failed:
             return None
         error, single = self._failed
-        if (kept := self._kept()) is not None:
+        if (kept := self._kept(EARLY_GRACE if single else 0.0)) is not None:
             return kept
         if not single:
             raise error
@@ -376,7 +382,7 @@ class _AgentToken(httpx.Auth):
         again."""
         self._failed = (error, single)
         self._failures += 1
-        if (kept := self._kept()) is not None:
+        if (kept := self._kept(EARLY_GRACE if single else 0.0)) is not None:
             # The failure is handled here, by going on with the current token: this is the
             # only record that renewing it failed.
             _log.warning("agent token renewal failed; using the current token", exc_info=error)
