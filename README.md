@@ -577,7 +577,8 @@ for hit in agent.index("support").search(pattern="TODO"):
 
 The client exchanges the secret for a short-lived token and sends only the
 token with requests. Before each attempt to send a request, retries included,
-it exchanges the secret again if the token is about to expire. When the
+it exchanges the secret again when less than three minutes of the token's
+lifetime are left. When the
 service refuses a token, the client exchanges the secret again and sends the
 request once more, unless its content was read from a stream that cannot be
 read again; a second refusal raises `AuthenticationError`. Threads sharing a

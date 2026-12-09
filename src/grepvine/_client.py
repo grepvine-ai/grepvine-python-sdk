@@ -29,6 +29,8 @@ from grepvine._retry import AsyncRetryTransport, RetryPolicy, RetryTransport
 from grepvine.errors import ConfigurationError, map_error
 
 DEFAULT_TIMEOUT: Final = 60.0
+# An agent token is renewed this many seconds before it expires.
+RENEW_BEFORE: Final = 180.0
 __all__ = ["AsyncClient", "Client", "default_client", "index", "set_default_client"]
 
 
@@ -91,7 +93,9 @@ class _AgentToken(httpx.Auth):
         body = answer.json()
         lifetime = float(body["expires_in"])
         self._token = body["access_token"]
-        self._renew_at = _retry.monotonic() + max(lifetime - 60, lifetime / 2)
+        # Renewed once less than RENEW_BEFORE seconds are left, or half the lifetime of a token
+        # shorter than twice that: each attempt then leaves with time to spare.
+        self._renew_at = _retry.monotonic() + max(lifetime - RENEW_BEFORE, lifetime / 2)
 
     def _sign(self, request: httpx.Request) -> httpx.Request:
         request.headers["Authorization"] = f"Bearer {self._token}"

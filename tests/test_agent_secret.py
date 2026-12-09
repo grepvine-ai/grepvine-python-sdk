@@ -87,7 +87,7 @@ async def test_exchanges_once_and_renews_before_expiry(kind: str, clock: Clock) 
     async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
         await get(fx)
         await get(fx)
-        clock.now += 839
+        clock.now += 719
         await get(fx)
         clock.now += 1
         await get(fx)
@@ -148,7 +148,7 @@ async def test_a_retry_after_waiting_renews_the_token(kind: str, clock: Clock) -
     agent = Agent(clock=clock)
     async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
         await get(fx)
-        clock.now += 839
+        clock.now += 719
         agent.answers = [error(429, "rate_limited", **{"Retry-After": "30"})] * 2
         await get(fx)
     assert agent.tokens == 2
@@ -164,7 +164,7 @@ async def test_a_retry_after_a_slow_failure_renews_the_token(kind: str, clock: C
 
     async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
         await get(fx)
-        clock.now += 820
+        clock.now += 700
         agent.answers = [slow_failure, slow_failure]
         await get(fx)
     assert agent.bearers() == ["Bearer gvt_1"] * 2 + ["Bearer gvt_2"] * 2
@@ -176,7 +176,7 @@ async def test_a_refused_exchange_before_a_retry_is_an_authentication_error(
     agent = Agent(clock=clock)
     async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
         await get(fx)
-        clock.now += 839
+        clock.now += 719
         agent.answers = [error(429, "rate_limited", **{"Retry-After": "30"})]
         refused = {"error": "invalid_client", "error_description": "the agent secret is not valid"}
         agent.exchanges = [httpx.Response(401, json=refused)]
@@ -234,7 +234,7 @@ async def test_threads_share_one_renewal(clock: Clock) -> None:
     agent = Agent(delay=0.05)
     async with connect("sync", agent.service, api_key=None, agent_secret=SECRET) as fx:
         fx.client.indexes.get("acme", "docs")
-        clock.now += 840
+        clock.now += 720
         threads_get(fx.client)
     assert agent.tokens == 2
     assert agent.bearers() == ["Bearer gvt_1"] + ["Bearer gvt_2"] * 8
@@ -263,7 +263,7 @@ async def test_tasks_renew_and_are_refused_together_with_one_exchange(clock: Clo
         agent_secret=SECRET, trust_env=False, transport=httpx.MockTransport(handle)
     ) as client:
         await client.indexes.get("acme", "docs")
-        clock.now += 840
+        clock.now += 720
         await asyncio.gather(*(client.indexes.get("acme", "docs") for _ in range(8)))
         agent.refuse = "Bearer gvt_2"
         await asyncio.gather(*(client.indexes.get("acme", "docs") for _ in range(8)))
