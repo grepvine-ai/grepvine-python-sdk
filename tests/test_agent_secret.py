@@ -38,11 +38,16 @@ class Agent:
         self.exchanges: list[httpx.Response] = []
         # Each index request's token as it arrived: a retry is the same request, signed again.
         self.sent: list[str | None] = []
+        # The timeout each exchange was sent with.
+        self.exchange_timeouts: list[object] = []
+        # Seconds to wait before answering each next index request, in arrival order.
+        self.delays: list[float] = []
 
     def route(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/oauth/token":
             form = parse_qs(request.content.decode())
             assert form == {"grant_type": ["client_credentials"], "client_secret": [SECRET]}
+            self.exchange_timeouts.append(request.extensions.get("timeout"))
             if self.exchanges:
                 return self.exchanges.pop(0)
             time.sleep(self.delay)
@@ -61,6 +66,8 @@ class Agent:
             )
         bearer = request.headers.get("Authorization")
         self.sent.append(bearer)
+        if self.delays:
+            time.sleep(self.delays.pop(0))
         if bearer == self.refuse:
             return error(401, "unauthenticated")
         if self.clock and bearer and self.clock.now >= self.expiry[bearer]:
@@ -143,7 +150,7 @@ async def achunks() -> AsyncIterator[bytes]:
 
 
 async def test_a_retry_after_waiting_renews_the_token(kind: str, clock: Clock) -> None:
-    # Signed a second before renewal, then told twice to wait 30 seconds: the token expires
+    # Signed a second before renewal, then told twice to wait 30 seconds: the token falls due
     # while the request waits, so the retry is signed again with a new one.
     agent = Agent(clock=clock)
     async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
@@ -291,6 +298,68 @@ async def test_a_late_refusal_of_a_replaced_token_keeps_the_new_one() -> None:
     assert agent.tokens == 2
     # first request; fast refused, fast resent; slow refused late, slow resent
     assert agent.bearers() == [f"Bearer gvt_{n}" for n in (1, 1, 2, 1, 2)]
+
+
+async def test_threads_refused_late_keep_the_new_token() -> None:
+    # As test_a_late_refusal_of_a_replaced_token_keeps_the_new_one, with threads: whichever
+    # thread arrives first is answered slowly, and is refused after the other one renewed.
+    agent = Agent()
+    async with connect("sync", agent.service, api_key=None, agent_secret=SECRET) as fx:
+        fx.client.indexes.get("acme", "docs")
+        agent.refuse = "Bearer gvt_1"
+        agent.delays = [0.2, 0.01]
+        threads_get(fx.client, 2)
+    assert agent.tokens == 2
+    assert agent.bearers() == [f"Bearer gvt_{n}" for n in (1, 1, 1, 2, 2)]
+
+
+async def test_a_token_that_is_not_due_is_used_without_waiting() -> None:
+    # A request whose token is not due never waits for the lock an exchange holds.
+    agent = Agent()
+    async with connect("sync", agent.service, api_key=None, agent_secret=SECRET) as fx:
+        fx.client.indexes.get("acme", "docs")
+        with fx.client.http.auth._lock:
+            thread = threading.Thread(target=fx.client.indexes.get, args=("acme", "docs"))
+            thread.start()
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+    assert agent.bearers() == ["Bearer gvt_1"] * 2
+
+
+async def test_exchanges_have_the_client_timeout(kind: str) -> None:
+    # Both the exchange made when a request is signed and the one made after a refusal.
+    agent = Agent()
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET, timeout=7.5) as fx:
+        await get(fx)
+        agent.refuse = "Bearer gvt_1"
+        await get(fx)
+    assert agent.tokens == 2
+    assert agent.exchange_timeouts == [httpx.Timeout(7.5).as_dict()] * 2
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"access_token": "gvt_x", "token_type": "Bearer"},
+        {"access_token": "gvt_x", "expires_in": 0},
+        {"access_token": "gvt_x", "expires_in": -5},
+        {"access_token": "gvt_x", "expires_in": "soon"},
+        {"access_token": "gvt_x", "expires_in": None},
+        {"expires_in": 900},
+        {"access_token": "", "expires_in": 900},
+    ],
+)
+async def test_an_exchange_without_a_valid_expiry_is_an_error(
+    kind: str, answer: dict[str, object]
+) -> None:
+    agent = Agent()
+    agent.exchanges = [httpx.Response(200, json=answer, headers={"X-Request-Id": "r1"})]
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        with pytest.raises(grepvine.APIError) as caught:
+            await get(fx)
+        await get(fx)
+    assert (caught.value.code, caught.value.request_id) == ("invalid_token_response", "r1")
+    assert agent.bearers() == ["Bearer gvt_1"]  # nothing sent before a valid exchange
 
 
 async def test_tasks_share_one_exchange() -> None:

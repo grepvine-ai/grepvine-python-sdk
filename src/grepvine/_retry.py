@@ -140,7 +140,6 @@ class Signer(Protocol):
 
     def refused(self, request: httpx.Request) -> bool:
         """Drop the token the service refused; whether the request was signed with a token."""
-        ...
 
 
 class RetryTransport(httpx.BaseTransport):

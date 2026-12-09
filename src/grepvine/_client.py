@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
@@ -26,7 +27,7 @@ from grepvine._helpers import (
 )
 from grepvine._index import AsyncIndexClient, IndexClient
 from grepvine._retry import AsyncRetryTransport, RetryPolicy, RetryTransport
-from grepvine.errors import ConfigurationError, map_error
+from grepvine.errors import APIError, ConfigurationError, map_error
 
 DEFAULT_TIMEOUT: Final = 60.0
 # An agent token is renewed this many seconds before it expires.
@@ -59,19 +60,32 @@ class _AgentToken(httpx.Auth):
     made: a retry can follow minutes of waiting, after a 429 or a failed attempt, and must not
     go out with a token that expired meanwhile (see `renew`). A request whose token the
     service refuses is sent once more with a new token, unless its content cannot be read
-    again (see `refused`)."""
+    again (see `refused`).
 
-    def __init__(self, secret: str, base_url: str, headers: dict[str, str]) -> None:
+    A token that is not due is used without taking the lock. Requests that find it due wait
+    for one exchange, which has the client's timeout like any other request."""
+
+    def __init__(
+        self,
+        secret: str,
+        base_url: str,
+        headers: dict[str, str],
+        timeout: float | httpx.Timeout | None,
+    ) -> None:
         self._secret = secret
         self._url = base_url.removesuffix("/v1") + "/oauth/token"
         self._headers = headers
-        self._token = ""
-        self._renew_at = 0.0
+        self._timeout = httpx.Timeout(timeout).as_dict()
+        # The token and when to renew it, replaced together so that a read without the lock
+        # never pairs one token with another's renewal time.
+        self._current: tuple[str, float] = ("", 0.0)
         self._lock = threading.Lock()
         self._async_lock = asyncio.Lock()
 
-    def _stale(self) -> bool:
-        return _retry.monotonic() >= self._renew_at
+    def _fresh(self) -> str | None:
+        """The current token, or None when it is due for renewal."""
+        token, renew_at = self._current
+        return token if _retry.monotonic() < renew_at else None
 
     def refused(self, request: httpx.Request) -> bool:
         """The service refused the token ``request`` carries: drop it, unless another request
@@ -81,25 +95,40 @@ class _AgentToken(httpx.Auth):
         if bearer is None:
             return False
         with self._lock:
-            if bearer == f"Bearer {self._token}":
-                self._renew_at = 0.0
+            token, _ = self._current
+            if bearer == f"Bearer {token}":
+                self._current = (token, 0.0)
         return True
 
     def _exchange(self) -> httpx.Request:
         form = {"grant_type": "client_credentials", "client_secret": self._secret}
-        return httpx.Request("POST", self._url, data=form, headers=self._headers)
+        return httpx.Request(
+            "POST",
+            self._url,
+            data=form,
+            headers=self._headers,
+            extensions={"timeout": self._timeout},
+        )
 
-    def _keep(self, answer: httpx.Response) -> None:
-        body = answer.json()
-        lifetime = float(body["expires_in"])
-        self._token = body["access_token"]
+    def _keep(self, answer: httpx.Response) -> str:
+        """Keep the token of a successful exchange, and return it."""
+        try:
+            body = answer.json()
+            token, lifetime = body["access_token"], float(body["expires_in"])
+        except (ValueError, KeyError, TypeError):
+            token, lifetime = None, math.nan
+        if not isinstance(token, str) or not token or not 0 < lifetime < math.inf:
+            raise APIError(
+                status_code=answer.status_code,
+                code="invalid_token_response",
+                reason="http",
+                message="the token answer has no access_token or a valid expires_in; retry",
+                request_id=answer.headers.get("x-request-id") or None,
+            )
         # Renewed once less than RENEW_BEFORE seconds are left, or half the lifetime of a token
         # shorter than twice that: each attempt then leaves with time to spare.
-        self._renew_at = _retry.monotonic() + max(lifetime - RENEW_BEFORE, lifetime / 2)
-
-    def _sign(self, request: httpx.Request) -> httpx.Request:
-        request.headers["Authorization"] = f"Bearer {self._token}"
-        return request
+        self._current = (token, _retry.monotonic() + max(lifetime - RENEW_BEFORE, lifetime / 2))
+        return token
 
     def renew(
         self, request: httpx.Request, send: Callable[[httpx.Request], httpx.Response]
@@ -108,12 +137,13 @@ class _AgentToken(httpx.Auth):
         when the token is due for renewal, and sign the request with the current token."""
         if "authorization" not in request.headers:
             return  # The exchange itself, or a request this client does not sign.
-        with self._lock:
-            if self._stale():
-                answer = send(self._exchange())
-                answer.read()
-                self._keep(_exchanged(answer))
-            self._sign(request)
+        if (token := self._fresh()) is None:
+            with self._lock:
+                if (token := self._fresh()) is None:
+                    answer = send(self._exchange())
+                    answer.read()
+                    token = self._keep(_exchanged(answer))
+        request.headers["Authorization"] = f"Bearer {token}"
 
     async def arenew(
         self, request: httpx.Request, send: Callable[[httpx.Request], Awaitable[httpx.Response]]
@@ -121,32 +151,35 @@ class _AgentToken(httpx.Auth):
         """`renew` for the asynchronous client."""
         if "authorization" not in request.headers:
             return
-        async with self._async_lock:
-            if self._stale():
-                answer = await send(self._exchange())
-                await answer.aread()
-                self._keep(_exchanged(answer))
-            self._sign(request)
+        if (token := self._fresh()) is None:
+            async with self._async_lock:
+                if (token := self._fresh()) is None:
+                    answer = await send(self._exchange())
+                    await answer.aread()
+                    token = self._keep(_exchanged(answer))
+        request.headers["Authorization"] = f"Bearer {token}"
 
     def sync_auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:
-        with self._lock:
-            if self._stale():
-                answer = yield self._exchange()
-                answer.read()
-                self._keep(answer)
-            signed = self._sign(request)
-        yield signed
+        if (token := self._fresh()) is None:
+            with self._lock:
+                if (token := self._fresh()) is None:
+                    answer = yield self._exchange()
+                    answer.read()
+                    token = self._keep(answer)
+        request.headers["Authorization"] = f"Bearer {token}"
+        yield request
 
     async def async_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
-        async with self._async_lock:
-            if self._stale():
-                answer = yield self._exchange()
-                await answer.aread()
-                self._keep(answer)
-            signed = self._sign(request)
-        yield signed
+        if (token := self._fresh()) is None:
+            async with self._async_lock:
+                if (token := self._fresh()) is None:
+                    answer = yield self._exchange()
+                    await answer.aread()
+                    token = self._keep(answer)
+        request.headers["Authorization"] = f"Bearer {token}"
+        yield request
 
 
 def _exchanged(answer: httpx.Response) -> httpx.Response:
@@ -160,7 +193,9 @@ def _exchanged(answer: httpx.Response) -> httpx.Response:
 def _auth(settings: Settings, options: dict[str, Any]) -> _AgentToken | None:
     if not settings.agent_secret:
         return None
-    return _AgentToken(settings.agent_secret, options["base_url"], dict(options["headers"]))
+    return _AgentToken(
+        settings.agent_secret, options["base_url"], dict(options["headers"]), options["timeout"]
+    )
 
 
 def _network(
