@@ -101,20 +101,45 @@ generator cannot know.
 
 | Path | Contents |
 | --- | --- |
-| `src/grepvine/_client.py` | `Client` and `AsyncClient`, built on the root classes: options, bearer authentication, the agent secret exchange (`_AgentToken`, an `httpx.Auth`), the session after `account.login`, the hook that raises errors, closing, `client.index`, and the default client behind `grepvine.index`. |
+| `src/grepvine/_client.py` | `Client` and `AsyncClient`, built on the root classes: options, the `httpx.Client` subclasses whose `send` retries and raises the SDK's errors (`_HTTP`, `_AsyncHTTP`), bearer authentication, the agent token (`_AgentToken`, an `httpx.Auth` that signs requests to the service, exchanges the secret and refreshes a refused token), the session after `account.login`, closing, `client.index`, and the default client behind `grepvine.index`. |
 | `src/grepvine/_config.py` | Settings resolved like `gv`: argument, environment variable, configuration file, default. |
 | `src/grepvine/_index.py` | `IndexClient` and `AsyncIndexClient` on the scoped classes: `put` (text, bytes, a path, a file, or chunks and async chunks streamed with a form it writes itself), `put_many`, `list` with prefixes, `wait_until_ready`. |
 | `src/grepvine/errors.py` | The exceptions, and `map_error`, the one function every error answer goes through. |
-| `src/grepvine/_retry.py` | `RetryPolicy` and the retrying HTTPX transports, which also add the `Idempotency-Key` of every write. |
+| `src/grepvine/_retry.py` | `RetryPolicy` and the retry decisions of `send` (`_Attempts`), which also add the `Idempotency-Key` of every write, and the rules for content that can be sent only once. |
 | `src/grepvine/_helpers.py` | `paginate`, `Prefix`, and subclasses of three resource classes adding `indexes.wait_until_ready`, `documents.put_many`, `documents.list` (which also yields prefixes) and `device_login.authorize`. |
 | `src/grepvine/models.py` | Exports the models under their API names. |
 
-Retries live in the HTTPX transport, so a retried request is the same
-request, idempotency key included. Content read from a stream cannot be read
-twice, so `put` sends it inside `_retry.one_way()`: the transport then makes
-one attempt and returns its answer or raises its failure. The client's response hook maps every
-error answer before the operation decodes it, so methods return only
-successful answers. The helpers keep the names the TypeScript SDK uses
+Retries live in `send` of the client's `httpx.Client` subclass, above
+authentication: every attempt goes through httpx's `send`, so the auth step
+runs again and an agent token is set as the attempt is sent. A retried
+request is the same request, idempotency key included. `send` follows
+redirects one hop at a time and retries a failed hop on its own, so a write
+answered with a redirect is never sent again. Like httpx, it keeps the
+client's auth only while the chain stays on the service's origin; once a hop
+leaves it, every later hop goes with no auth at all (`_redirected_auth`), so
+neither the token nor a user name and password in a `Location` is sent. A hop
+from http to https of the same host has left the origin too: httpx keeps its
+`Authorization`, so `_redirect` drops the token it would carry unsigned. It retries only errors a
+transport raised: `_network` wraps each transport to mark them, so the same
+error raised by an event hook stops the request. Content is sent again only
+when httpx can read it again (`_retry.replayable`): bytes, a form or JSON, a
+list or tuple of chunks, multipart files that can seek back to their start, or a file
+given as content that can seek, which `_retry.rewind` returns to where it
+started before each send, as requests and botocore do;
+anything else, such as `put`'s stream (marked with the `_retry.ONE_WAY`
+extension for its message), an iterator or a stream of the caller's own, is
+sent once: `send` returns its answer or raises its failure. The agent token's
+exchange goes through the same client with `auth=None` and
+`follow_redirects=False`, so it has the client's timeout and retries and the
+secret goes only to the token endpoint. A renewal while the current token can still be kept
+carries the `_retry.SINGLE` extension, one attempt with no wait after a 429,
+and timeouts cut to the time it can still be kept, so that its failure leaves
+the token in use, for `EARLY_GRACE` seconds past that limit too; if it fails
+later, or after a refusal dropped the token, `_token` exchanges at once with
+retries (`_after_failure` returns None). `send` raises the SDK's error for the
+final answer, before the operation decodes it, so methods return only
+successful answers; a response hook would run inside each attempt, before the
+auth step could refresh a refused token. The helpers keep the names the TypeScript SDK uses
 (`paginate`, `waitUntilReady`, `authorize`, `putMany`).
 
 A client reads `GREPVINE_API_KEY`, `GREPVINE_AGENT_SECRET`, `GREPVINE_API_ENDPOINT`,
@@ -125,9 +150,9 @@ tests' autouse `no_configuration` fixture clears those variables and points
 `HOME` at a temporary directory, so a developer's own configuration never
 reaches a test.
 
-The client hands httpx its own retrying transports, so httpx does not apply
-the proxy variables by itself: `_network` in `_client.py` builds a retrying
-transport per proxy pattern from httpx's own reading of `HTTP_PROXY`,
+The client hands httpx its own transports, so httpx does not apply the proxy
+variables by itself: `_network` in `_client.py` builds a transport per proxy
+pattern from httpx's own reading of `HTTP_PROXY`,
 `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` (`httpx._utils.get_environment_proxies`,
 pinned with httpx below 0.29). The transports keep httpx's default reading of
 `SSL_CERT_FILE` and `SSL_CERT_DIR`. `trust_env` concerns only the Grepvine

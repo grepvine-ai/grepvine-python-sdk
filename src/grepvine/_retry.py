@@ -1,17 +1,18 @@
-"""Retries in the HTTPX transport, so a retried request is the same request."""
+"""Retry decisions for the clients' ``send``, which retries the same request: every attempt
+goes through authentication again, so it is signed as it is sent."""
 
 from __future__ import annotations
 
 import asyncio
+import io
 import random
 import time
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 
 import httpx
+from httpx._content import AsyncIteratorByteStream, IteratorByteStream
+from httpx._multipart import FileField, MultipartStream
 
 from grepvine.errors import TransportError
 
@@ -21,22 +22,110 @@ async_sleep = asyncio.sleep
 monotonic = time.monotonic
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-# Set while a request sends content read from a stream that cannot be read again.
-_one_way: ContextVar[bool] = ContextVar("grepvine_one_way", default=False)
+# Marks a request whose content put reads from a stream: a failure of it says to call put again.
+ONE_WAY = "grepvine_one_way"
+_FROM_TRANSPORT = "_grepvine_from_transport"
+# Where a file given as content started, recorded before the request is first sent.
+_BODY_START = "grepvine_body_start"
+# A request extension: send the request once, with no retry and no wait after a 429. An early
+# renewal of the agent token uses it, so that its failure comes while the token can be kept.
+SINGLE = "grepvine_single_attempt"
+# A request extension `send` sets to the time each attempt is sent, read back by the agent
+# token's exchange to count the token's lifetime from the attempt that got it.
+SENT_AT = "grepvine_sent_at"
 ONE_WAY_FAILED = (
     "the content was read from a stream and cannot be sent again; call put again, or pass "
     "bytes, a Path or a seekable file so that a failed attempt can be retried"
 )
+ONE_SHOT_FAILED = (
+    "the content was read from a stream and cannot be sent again; send the request again, or "
+    "pass bytes, or a seekable file as a multipart upload, so that a failed attempt can be "
+    "retried"
+)
 
 
-@contextmanager
-def one_way() -> Iterator[None]:
-    """Send the requests made inside once: their content cannot be read a second time."""
-    token = _one_way.set(True)
+def _rewindable(file: object) -> bool:
+    """Whether httpx can send a multipart file again from its start: it seeks it back to 0, and
+    reads on from where it is when that fails. A file says so with ``seekable()``; one without
+    it is tried with a seek that moves nowhere."""
+    seekable = getattr(file, "seekable", None)
+    if callable(seekable):
+        try:
+            return bool(seekable())
+        except (OSError, ValueError):
+            return False
+    seek = getattr(file, "seek", None)
+    if not callable(seek):
+        return False
     try:
-        yield
-    finally:
-        _one_way.reset(token)
+        seek(0, io.SEEK_CUR)
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
+
+
+def _replayable_stream(stream: object) -> bool:
+    """Whether httpx can send this content again: bytes, a form or JSON, a list or tuple of
+    chunks, a file that can seek, which is rewound before each send as requests and botocore
+    do, or a multipart upload of files that can seek back to their start. Anything else, such
+    as an iterator, an iterable that may read from a one-shot source, a file that cannot seek
+    or a stream of the caller's own, is sent once."""
+    if isinstance(stream, httpx.ByteStream):
+        return True
+    if isinstance(stream, IteratorByteStream):
+        chunks = stream._stream
+        if hasattr(chunks, "read"):  # httpx reads it from where it is, and never rewinds it
+            return _start(chunks) is not None
+        return isinstance(chunks, list | tuple)
+    if isinstance(stream, AsyncIteratorByteStream):
+        return False
+    if isinstance(stream, MultipartStream):
+        return all(
+            not isinstance(field, FileField)
+            or isinstance(field.file, bytes | str)
+            or _rewindable(field.file)
+            for field in stream.fields
+        )
+    return False
+
+
+def _start(file: object) -> int | None:
+    """Where a file given as content starts, or None when it cannot seek back there."""
+    seekable = getattr(file, "seekable", None)
+    try:
+        if callable(seekable) and seekable():
+            return int(file.tell())  # type: ignore[attr-defined]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def replayable(request: httpx.Request) -> bool:
+    """Whether the request's content can be sent again. Decided before the request is first
+    sent: a transport may buffer content it reads. A file's starting position is recorded then,
+    for `rewind`."""
+    if _BODY_START not in request.extensions:
+        chunks = getattr(request.stream, "_stream", None)
+        is_file = isinstance(request.stream, IteratorByteStream) and hasattr(chunks, "read")
+        request.extensions[_BODY_START] = _start(chunks) if is_file else None
+    return _replayable_stream(request.stream)
+
+
+def rewind(request: httpx.Request) -> None:
+    """Seek a file given as content back to where it started, before it is sent again."""
+    start = request.extensions.get(_BODY_START)
+    if start is not None and isinstance(request.stream, IteratorByteStream):
+        request.stream._stream.seek(start)  # type: ignore[attr-defined]
+
+
+def mark_transport_error(exc: httpx.TransportError) -> None:
+    """Mark an error a transport raised: only those are retried, not the same error raised by
+    an event hook or anything else running inside a send."""
+    exc.__dict__[_FROM_TRANSPORT] = True
+
+
+def from_transport(exc: httpx.TransportError) -> bool:
+    return bool(exc.__dict__.get(_FROM_TRANSPORT))
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,16 +170,23 @@ class _Attempts:
 
     def __init__(self, policy: RetryPolicy, request: httpx.Request) -> None:
         self.policy = policy
+        self.request = request
         self.attempt = 1
         self.throttled = 0.0
-        self.one_way = _one_way.get()
+        # Content given to put as a stream, or to ``http`` as content httpx can read only once.
+        self.put_stream = bool(request.extensions.get(ONE_WAY))
+        self.one_way = not replayable(request)
+        self.single = bool(request.extensions.get(SINGLE))
         # Every write carries an idempotency key, and every attempt carries the same one.
         if request.method not in _SAFE_METHODS and "idempotency-key" not in request.headers:
             request.headers["Idempotency-Key"] = uuid.uuid4().hex
 
     def after_failure(self, exc: httpx.TransportError) -> float:
+        if self.single:
+            raise TransportError(f"the request failed: {exc}", cause=exc) from exc
         if self.one_way:
-            raise TransportError(f"the request failed: {exc}; {ONE_WAY_FAILED}", cause=exc) from exc
+            why = ONE_WAY_FAILED if self.put_stream else ONE_SHOT_FAILED
+            raise TransportError(f"the request failed: {exc}; {why}", cause=exc) from exc
         if self.attempt >= self.policy.max_attempts:
             raise TransportError(
                 f"the request failed after {self.attempt} attempt(s): {exc}", cause=exc
@@ -99,7 +195,7 @@ class _Attempts:
         return self.policy._backoff(self.attempt - 1)
 
     def after_response(self, response: httpx.Response) -> float | None:
-        if self.one_way:
+        if self.one_way or self.single:
             return None
         if response.status_code == 429:
             delay = self.policy._retry_after(response)
@@ -111,49 +207,3 @@ class _Attempts:
             self.attempt += 1
             return self.policy._backoff(self.attempt - 1)
         return None
-
-
-class RetryTransport(httpx.BaseTransport):
-    def __init__(self, inner: httpx.BaseTransport, policy: RetryPolicy) -> None:
-        self._inner = inner
-        self._policy = policy
-
-    def handle_request(self, request: httpx.Request) -> httpx.Response:
-        attempts = _Attempts(self._policy, request)
-        while True:
-            try:
-                response = self._inner.handle_request(request)
-            except httpx.TransportError as exc:
-                delay = attempts.after_failure(exc)
-            else:
-                if (delay_or_none := attempts.after_response(response)) is None:
-                    return response
-                delay = delay_or_none
-                response.close()
-            sleep(delay)
-
-    def close(self) -> None:
-        self._inner.close()
-
-
-class AsyncRetryTransport(httpx.AsyncBaseTransport):
-    def __init__(self, inner: httpx.AsyncBaseTransport, policy: RetryPolicy) -> None:
-        self._inner = inner
-        self._policy = policy
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        attempts = _Attempts(self._policy, request)
-        while True:
-            try:
-                response = await self._inner.handle_async_request(request)
-            except httpx.TransportError as exc:
-                delay = attempts.after_failure(exc)
-            else:
-                if (delay_or_none := attempts.after_response(response)) is None:
-                    return response
-                delay = delay_or_none
-                await response.aclose()
-            await async_sleep(delay)
-
-    async def aclose(self) -> None:
-        await self._inner.aclose()

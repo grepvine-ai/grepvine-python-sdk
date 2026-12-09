@@ -575,9 +575,30 @@ for hit in agent.index("support").search(pattern="TODO"):
     print(f"{hit.key}:{hit.line_number}: {hit.text}")
 ```
 
-The client exchanges the secret for a short-lived token, exchanges it again
-shortly before the token expires or after the service refuses it, and sends
-only the token with requests. Threads sharing a client wait for one exchange.
+The client exchanges the secret for a short-lived token and sends only the
+token with requests. Before each attempt to send a request, retries included,
+it exchanges the secret again when less than three minutes of the token's
+lifetime are left, or half of a token shorter than six minutes. When the
+service refuses a token, the client exchanges the secret again and sends the
+request once more, unless its content was read from a stream that cannot be
+read again; a second refusal of a new token raises `AuthenticationError`.
+Threads sharing a client wait for one exchange and share its outcome. Its
+attempts have the client's `timeout` and are retried like any other request.
+
+A token the service has not refused can be kept until a minute before it
+expires. Renewing a token that can still be kept is one attempt, which does
+not wait after a 429 and whose timeouts are cut to the time left until then.
+If that attempt fails, requests go on with the current token and a warning is
+logged to the `grepvine` logger, also when the failure comes up to half a
+minute late; if it fails later, or the service refused the token meanwhile,
+the client exchanges again with retries. An exchange with retries, made in the
+token's last minute or with no token to keep, raises its error when it fails.
+After two renewals in a row failed, or were cancelled by a caller's deadline,
+requests use the current token without trying again until its last minute.
+
+The token is sent only to the service, and the secret only to its token
+endpoint: a request to another host, or redirected to one, goes without them,
+and so does every later hop of that redirect, even one back to the service.
 A secret that is not valid, revoked or expired, or that belongs to a disabled
 agent, raises `AuthenticationError` with code `"invalid_client"`.
 
@@ -618,8 +639,11 @@ first by its `id` with `client.agents.secrets.revoke("acme", "ci", secret_id)`.
 ## Other requests
 
 `client.http` is the `httpx.Client` (an `httpx.AsyncClient` for
-`AsyncClient`) the client sends its requests with: it has the endpoint,
-credentials, timeout and retries, and raises the SDK's errors. Use it for
+`AsyncClient`) the client sends its requests with, a subclass whose `send`
+retries and raises the SDK's errors: it has the endpoint, credentials, timeout
+and retries. A response hook added to it runs for every attempt, including
+answers the client then retries or answers to a token the client then
+replaces; one that raises stops those retries. Use it for
 anything the methods above do not cover, such as streaming a large document
 to a file:
 

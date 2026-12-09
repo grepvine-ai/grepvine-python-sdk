@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -73,6 +73,18 @@ class Service:
 
     def json(self, position: int = -1) -> Any:
         return json.loads(self.requests[position].content)
+
+
+class CutOff(httpx.SyncByteStream, httpx.AsyncByteStream):
+    """A body cut off before its first byte."""
+
+    def __iter__(self) -> Iterator[bytes]:
+        raise httpx.ReadError("connection reset")
+        yield b""  # pragma: no cover
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        raise httpx.ReadError("connection reset")
+        yield b""  # pragma: no cover
 
 
 class Clock:
