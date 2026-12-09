@@ -110,12 +110,14 @@ class _Attempts:
         return self.policy._backoff(self.attempt - 1)
 
     def resend_refused(self, response: httpx.Response, signer: Signer | None) -> bool:
-        """Whether to send the request once more after the service refused its token, signed
-        with a new one. It is not counted as an attempt; a second refusal is answered."""
+        """Whether to send the request, signed by ``signer``, once more after the service
+        refused its token, with a new one. It is not counted as an attempt; a second refusal
+        is answered."""
         if response.status_code != 401 or signer is None or self.resent or self.one_way:
             return False
-        self.resent = signer.refused(self.request)
-        return self.resent
+        signer.refused(self.request)
+        self.resent = True
+        return True
 
     def after_response(self, response: httpx.Response) -> float | None:
         if self.one_way:
@@ -136,6 +138,9 @@ class Signer(Protocol):
     """Signs requests with a short-lived token: before each attempt, retries included, and
     once more after the service refused the token."""
 
+    def owns(self, request: httpx.Request) -> bool:
+        """Whether the request, as it enters the transport, is one to sign."""
+
     def renew(
         self, request: httpx.Request, send: Callable[[httpx.Request], httpx.Response]
     ) -> None:
@@ -146,8 +151,8 @@ class Signer(Protocol):
     ) -> None:
         """`renew` for the asynchronous transport."""
 
-    def refused(self, request: httpx.Request) -> bool:
-        """Drop the token the service refused; whether the request was signed with a token."""
+    def refused(self, request: httpx.Request) -> None:
+        """Drop the token the service refused, unless it was already replaced."""
 
 
 class RetryTransport(httpx.BaseTransport):
@@ -160,15 +165,17 @@ class RetryTransport(httpx.BaseTransport):
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         attempts = _Attempts(self._policy, request)
+        # Decided once: every attempt of a request the signer owns is signed again.
+        signer = self._signer if self._signer and self._signer.owns(request) else None
         while True:
-            if self._signer is not None:
-                self._signer.renew(request, self.handle_request)
+            if signer is not None:
+                signer.renew(request, self.handle_request)
             try:
                 response = self._inner.handle_request(request)
             except httpx.TransportError as exc:
                 delay = attempts.after_failure(exc)
             else:
-                if attempts.resend_refused(response, self._signer):
+                if attempts.resend_refused(response, signer):
                     response.close()
                     continue
                 if (delay_or_none := attempts.after_response(response)) is None:
@@ -194,15 +201,16 @@ class AsyncRetryTransport(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         attempts = _Attempts(self._policy, request)
+        signer = self._signer if self._signer and self._signer.owns(request) else None
         while True:
-            if self._signer is not None:
-                await self._signer.arenew(request, self.handle_async_request)
+            if signer is not None:
+                await signer.arenew(request, self.handle_async_request)
             try:
                 response = await self._inner.handle_async_request(request)
             except httpx.TransportError as exc:
                 delay = attempts.after_failure(exc)
             else:
-                if attempts.resend_refused(response, self._signer):
+                if attempts.resend_refused(response, signer):
                     await response.aclose()
                     continue
                 if (delay_or_none := attempts.after_response(response)) is None:

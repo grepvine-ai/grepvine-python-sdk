@@ -258,6 +258,28 @@ async def test_content_from_an_iterator_is_not_sent_again(kind: str) -> None:
     assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_2"]
 
 
+async def test_a_request_outliving_many_tokens_is_still_signed_with_the_current_one(
+    kind: str,
+) -> None:
+    # While a request waits to retry, the client moves on through nine tokens and the
+    # service stops taking the first: the retry goes out with the latest.
+    agent = Agent()
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        auth = fx.client.http.auth
+
+        def nine_tokens_later() -> httpx.Response:
+            for n in range(9):
+                body = {"access_token": f"gvt_r{n}", "expires_in": 900}
+                auth._keep(httpx.Response(200, json=body))
+            agent.refuse = "Bearer gvt_1"
+            return error(503, "unavailable")
+
+        agent.answers = [nine_tokens_later]
+        await get(fx)
+    assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_1", "Bearer gvt_r8"]
+
+
 async def test_a_resend_is_not_counted_as_an_attempt(kind: str) -> None:
     # Refused, then two 503s: the default three attempts still reach the answer.
     agent = Agent()

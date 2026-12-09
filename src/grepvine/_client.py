@@ -95,11 +95,13 @@ class _AgentToken(httpx.Auth):
     def _origin_of(request: httpx.Request) -> httpx.URL:
         return request.url.copy_with(path="/", query=None, fragment=None)
 
-    def _ours(self, request: httpx.Request) -> bool:
-        """Whether ``request`` was signed by this client and still goes to the service with one
-        of its tokens. A redirect to another origin keeps the mark but loses the header, and a
-        request sent again with its own ``auth`` keeps the mark but carries other credentials:
-        neither is signed again, so the token never leaves the service's origin."""
+    def owns(self, request: httpx.Request) -> bool:
+        """Whether ``request``, as it enters the transport, was signed by this client and goes
+        to the service with one of its tokens. A redirect to another origin keeps the mark but
+        loses the header, and a request sent again with its own ``auth`` keeps the mark but
+        carries other credentials: neither is ours, so the token never leaves the service's
+        origin. The transport asks once per request, and then signs every attempt of a request
+        that is ours, however many tokens later."""
         return (
             bool(request.extensions.get(_SIGNED))
             and request.headers.get("authorization") in self._issued
@@ -111,19 +113,16 @@ class _AgentToken(httpx.Auth):
         token, renew_at = self._current
         return token if _retry.monotonic() < renew_at else None
 
-    def refused(self, request: httpx.Request) -> bool:
+    def refused(self, request: httpx.Request) -> None:
         """The service refused the token ``request`` carries: drop it, unless another request
-        already replaced it, so that concurrent refusals lead to one exchange. Returns whether
-        the request was signed with a token, and so may be sent again with a new one."""
-        if not self._ours(request):
-            return False
-        bearer = request.headers["authorization"]
+        already replaced it, so that concurrent refusals lead to one exchange. A request with
+        other credentials carries no token of ours and drops nothing."""
+        bearer = request.headers.get("authorization")
         # Never held across an await, so the asynchronous client may take it too.
         with self._lock:
             token, _ = self._current
-            if bearer == f"Bearer {token}":
+            if token and bearer == f"Bearer {token}":
                 self._current = (token, 0.0)
-        return True
 
     def _exchange(self) -> httpx.Request:
         form = {"grant_type": "client_credentials", "client_secret": self._secret}
@@ -163,10 +162,8 @@ class _AgentToken(httpx.Auth):
     def renew(
         self, request: httpx.Request, send: Callable[[httpx.Request], httpx.Response]
     ) -> None:
-        """Before an attempt to send a signed request: exchange the secret again with ``send``
-        when the token is due for renewal, and sign the request with the current token."""
-        if not self._ours(request):
-            return  # The exchange itself, or a request this client does not sign.
+        """Before an attempt to send a request this client owns: exchange the secret again with
+        ``send`` when the token is due for renewal, and sign the request with the current token."""
         if (token := self._fresh()) is None:
             with self._lock:
                 if (token := self._fresh()) is None:
@@ -179,8 +176,6 @@ class _AgentToken(httpx.Auth):
         self, request: httpx.Request, send: Callable[[httpx.Request], Awaitable[httpx.Response]]
     ) -> None:
         """`renew` for the asynchronous client."""
-        if not self._ours(request):
-            return
         if (token := self._fresh()) is None:
             async with self._async_lock:
                 if (token := self._fresh()) is None:
