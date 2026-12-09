@@ -57,7 +57,8 @@ class _HTTP(httpx.Client):
     """The client's ``httpx.Client``: ``send`` retries a request as its ``RetryPolicy`` says and
     raises the SDK's error for an error answer. Every attempt goes through ``send`` of httpx, so
     authentication runs again for it: an agent token is checked, renewed if due, and set on
-    each attempt as it is sent."""
+    each attempt as it is sent. Redirects are followed one hop at a time, and a failed hop is
+    retried on its own: a write already answered with a redirect is never sent again."""
 
     def __init__(self, *, retry: RetryPolicy, **options: Any) -> None:
         super().__init__(**options)
@@ -71,17 +72,35 @@ class _HTTP(httpx.Client):
         auth: AuthTypes | UseClientDefault | None = USE_CLIENT_DEFAULT,
         follow_redirects: bool | UseClientDefault = USE_CLIENT_DEFAULT,
     ) -> httpx.Response:
+        follow = _follows(self, follow_redirects)
+        history: list[httpx.Response] = []
+        while True:
+            response = self._hop(request, auth)
+            if not follow or response.next_request is None:
+                response.history = history
+                return _finish(response, stream)
+            response.read()
+            history.append(response)
+            if len(history) > self.max_redirects:
+                raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
+            request = response.next_request
+            auth = _redirected_auth(self, auth)
+
+    def _hop(
+        self, request: httpx.Request, auth: AuthTypes | UseClientDefault | None
+    ) -> httpx.Response:
+        """One request without following a redirect, retried."""
         attempts = _retry._Attempts(self._policy, request)
         while True:
             try:
-                response = super().send(
-                    request, stream=True, auth=auth, follow_redirects=follow_redirects
-                )
+                response = super().send(request, stream=True, auth=auth, follow_redirects=False)
             except httpx.TransportError as exc:
+                if not _retry.from_transport(exc):
+                    raise
                 delay = attempts.after_failure(exc)
             else:
                 if (delay_or_none := attempts.after_response(response)) is None:
-                    return _finish(response, stream)
+                    return response
                 delay = delay_or_none
                 response.close()
             _retry.sleep(delay)
@@ -102,20 +121,93 @@ class _AsyncHTTP(httpx.AsyncClient):
         auth: AuthTypes | UseClientDefault | None = USE_CLIENT_DEFAULT,
         follow_redirects: bool | UseClientDefault = USE_CLIENT_DEFAULT,
     ) -> httpx.Response:
+        follow = _follows(self, follow_redirects)
+        history: list[httpx.Response] = []
+        while True:
+            response = await self._hop(request, auth)
+            if not follow or response.next_request is None:
+                response.history = history
+                return await _afinish(response, stream)
+            await response.aread()
+            history.append(response)
+            if len(history) > self.max_redirects:
+                raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
+            request = response.next_request
+            auth = _redirected_auth(self, auth)
+
+    async def _hop(
+        self, request: httpx.Request, auth: AuthTypes | UseClientDefault | None
+    ) -> httpx.Response:
+        """One request without following a redirect, retried."""
         attempts = _retry._Attempts(self._policy, request)
         while True:
             try:
                 response = await super().send(
-                    request, stream=True, auth=auth, follow_redirects=follow_redirects
+                    request, stream=True, auth=auth, follow_redirects=False
                 )
             except httpx.TransportError as exc:
+                if not _retry.from_transport(exc):
+                    raise
                 delay = attempts.after_failure(exc)
             else:
                 if (delay_or_none := attempts.after_response(response)) is None:
-                    return await _afinish(response, stream)
+                    return response
                 delay = delay_or_none
                 await response.aclose()
             await _retry.async_sleep(delay)
+
+
+def _follows(
+    client: httpx.Client | httpx.AsyncClient, follow_redirects: bool | UseClientDefault
+) -> bool:
+    if isinstance(follow_redirects, UseClientDefault):
+        return client.follow_redirects
+    return follow_redirects
+
+
+def _redirected_auth(
+    client: httpx.Client | httpx.AsyncClient, auth: AuthTypes | UseClientDefault | None
+) -> AuthTypes | UseClientDefault | None:
+    """The authentication of a redirect's next hop. httpx authenticates the first request only,
+    and drops the Authorization header on a redirect to another origin; the agent token signs
+    every hop, since it signs only hops to the service."""
+    if isinstance(auth, UseClientDefault) and isinstance(client.auth, _AgentToken):
+        return auth
+    return None
+
+
+class _Marking(httpx.BaseTransport):
+    """Marks the errors of the transport it wraps, so that ``send`` retries those only."""
+
+    def __init__(self, inner: httpx.BaseTransport) -> None:
+        self._inner = inner
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        try:
+            return self._inner.handle_request(request)
+        except httpx.TransportError as exc:
+            _retry.mark_transport_error(exc)
+            raise
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+class _AsyncMarking(httpx.AsyncBaseTransport):
+    """`_Marking` for the asynchronous client."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self._inner = inner
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        try:
+            return await self._inner.handle_async_request(request)
+        except httpx.TransportError as exc:
+            _retry.mark_transport_error(exc)
+            raise
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
 
 
 def _finish(response: httpx.Response, stream: bool) -> httpx.Response:
@@ -349,17 +441,20 @@ def _auth(settings: Settings, options: dict[str, Any]) -> _AgentToken | None:
 
 
 def _network(sync: bool, transport: Any) -> dict[str, Any]:
-    """The httpx client's transports. A given transport is used as it is. Otherwise requests
-    go direct, or through the proxy that ``HTTP_PROXY``, ``HTTPS_PROXY`` or ``ALL_PROXY``
-    names, except to ``NO_PROXY`` hosts, whatever ``trust_env`` the client was given."""
+    """The httpx client's transports, each wrapped only to mark the errors it raises. A given
+    transport is used for every request. Otherwise requests go direct, or through the proxy
+    that ``HTTP_PROXY``, ``HTTPS_PROXY`` or ``ALL_PROXY`` names, except to ``NO_PROXY`` hosts,
+    whatever ``trust_env`` the client was given."""
+    mark: Any = _Marking if sync else _AsyncMarking
     if transport is not None:
-        return {"transport": transport}
+        return {"transport": mark(transport)}
     make: Any = httpx.HTTPTransport if sync else httpx.AsyncHTTPTransport
     # A pattern without a proxy (from NO_PROXY) falls back to the direct transport.
     mounts = {
         pattern: url and make(proxy=url) for pattern, url in get_environment_proxies().items()
     }
-    return {"transport": make(), "mounts": mounts}
+    mounts = {pattern: inner and mark(inner) for pattern, inner in mounts.items()}
+    return {"transport": mark(make()), "mounts": mounts}
 
 
 def _qualify(settings: Settings, name: str) -> str:

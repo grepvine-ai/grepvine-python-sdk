@@ -112,16 +112,22 @@ generator cannot know.
 Retries live in `send` of the client's `httpx.Client` subclass, above
 authentication: every attempt goes through httpx's `send`, so the auth step
 runs again and an agent token is set as the attempt is sent. A retried
-request is the same request, idempotency key included. Content read from a
-stream cannot be read twice, so `put` marks its request with the
-`_retry.ONE_WAY` extension, and `send` treats an iterator or an unseekable file
-given straight to `http` the same way: it makes one attempt and returns its
-answer or raises its failure. The agent token's exchange goes through the same
-client with `auth=None` and `follow_redirects=False`, so it has the client's
-timeout and retries and the secret goes only to the token endpoint. `send`
-raises the SDK's error for the final answer, before the operation decodes it,
-so methods return only successful answers; a response hook would run inside
-each attempt, before the auth step could refresh a refused token. The helpers keep the names the TypeScript SDK uses
+request is the same request, idempotency key included. `send` follows
+redirects one hop at a time and retries a failed hop on its own, so a write
+answered with a redirect is never sent again. It retries only errors a
+transport raised: `_network` wraps each transport to mark them, so the same
+error raised by an event hook stops the request. Content is sent again only
+when httpx can read it again (`_retry.replayable`): bytes, a form or JSON, a
+list of chunks, or multipart files that can seek back to their start;
+anything else, such as `put`'s stream (marked with the `_retry.ONE_WAY`
+extension for its message), an iterator or a stream of the caller's own, is
+sent once: `send` returns its answer or raises its failure. The agent token's
+exchange goes through the same client with `auth=None` and
+`follow_redirects=False`, so it has the client's timeout and retries and the
+secret goes only to the token endpoint. `send` raises the SDK's error for the
+final answer, before the operation decodes it, so methods return only
+successful answers; a response hook would run inside each attempt, before the
+auth step could refresh a refused token. The helpers keep the names the TypeScript SDK uses
 (`paginate`, `waitUntilReady`, `authorize`, `putMany`).
 
 A client reads `GREPVINE_API_KEY`, `GREPVINE_AGENT_SECRET`, `GREPVINE_API_ENDPOINT`,

@@ -1,4 +1,5 @@
-"""Retries happen in the transport: 429 waits, 5xx and connection failures back off."""
+"""Retries happen in the client's send, one request at a time: 429 waits, 5xx and connection
+failures back off."""
 
 from __future__ import annotations
 
@@ -121,3 +122,95 @@ def test_policy_validation() -> None:
         grepvine.RetryPolicy(max_attempts=0)
     with pytest.raises(ValueError):
         grepvine.RetryPolicy(retry_after_jitter=1.0)
+
+
+async def test_a_redirect_is_followed_and_only_the_failed_hop_retried(
+    fx: Flavor, service: Service, clock: Clock
+) -> None:
+    # A write answered 303 is never sent again: only the GET it leads to is retried.
+    service.reply(
+        httpx.Response(303, headers={"Location": "/v1/result"}),
+        error(503, "unavailable"),
+        ok(),
+    )
+    response = await fx.run(fx.client.http.post("/write", content=b"x", follow_redirects=True))
+    assert response.status_code == 200
+    assert [(r.method, r.url.path) for r in service.requests] == [
+        ("POST", "/v1/write"),
+        ("GET", "/v1/result"),
+        ("GET", "/v1/result"),
+    ]
+    assert [r.status_code for r in response.history] == [303]
+
+
+async def test_too_many_redirects(fx: Flavor, service: Service) -> None:
+    service.route = lambda request: httpx.Response(302, headers={"Location": "/v1/again"})
+    with pytest.raises(httpx.TooManyRedirects):
+        await fx.run(fx.client.http.get("/again", follow_redirects=True))
+    assert len(service.requests) == fx.client.http.max_redirects + 1
+
+
+async def test_a_hook_error_is_not_retried(kind: str, service: Service, clock: Clock) -> None:
+    # A transport error raised by a response hook, not by the transport, stops the request.
+    service.route = lambda request: ok()
+    timeout = httpx.ReadTimeout("the hook's own request timed out")
+
+    def hook(response: httpx.Response) -> None:
+        raise timeout
+
+    async def ahook(response: httpx.Response) -> None:
+        raise timeout
+
+    async with connect(kind, service) as fx:
+        fx.client.http.event_hooks["response"].append(hook if kind == "sync" else ahook)
+        with pytest.raises(httpx.ReadTimeout):
+            await fx.run(fx.client.http.post("/write", content=b"x"))
+    assert len(service.requests) == 1
+
+
+class _OneShot(httpx.SyncByteStream, httpx.AsyncByteStream):
+    """A stream of the caller's own that can be read once."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        self.reads += 1
+        yield b"once"
+
+    async def __aiter__(self):  # type: ignore[no-untyped-def]
+        self.reads += 1
+        yield b"once"
+
+
+async def test_a_stream_of_the_callers_own_is_sent_once(fx: Flavor, service: Service) -> None:
+    service.reply(error(503, "unavailable"), ok())
+    stream = _OneShot()
+    request = httpx.Request("POST", "https://api.grepvine.ai/v1/write", stream=stream)
+    with pytest.raises(grepvine.ServerError):
+        await fx.run(fx.client.http.send(request))
+    assert stream.reads == 1
+    assert len(service.requests) == 1
+
+
+class _NoRewind:
+    """A file-like object with seek that raises, and no seekable(): httpx reads on from where
+    it is after the first attempt, so it can be sent once only."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    def read(self, size: int = -1) -> bytes:
+        data, self._data = self._data, b""
+        return data
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        raise io.UnsupportedOperation("seek")
+
+
+async def test_a_file_that_cannot_rewind_is_sent_once(fx: Flavor, service: Service) -> None:
+    service.reply(error(503, "unavailable"), ok())
+    upload = {"f": ("a", _NoRewind(b"data"))}
+    with pytest.raises(grepvine.ServerError):
+        await fx.run(fx.client.http.post("/write", files=upload))
+    assert len(service.requests) == 1

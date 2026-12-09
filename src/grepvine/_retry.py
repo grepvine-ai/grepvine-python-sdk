@@ -4,6 +4,7 @@ goes through authentication again, so it is signed as it is sent."""
 from __future__ import annotations
 
 import asyncio
+import io
 import random
 import time
 import uuid
@@ -21,9 +22,9 @@ async_sleep = asyncio.sleep
 monotonic = time.monotonic
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-# Marks a request whose content put reads from a stream that cannot be read again: it is sent
-# once. A request extension, so that a token exchange made for it is still retried.
+# Marks a request whose content put reads from a stream: a failure of it says to call put again.
 ONE_WAY = "grepvine_one_way"
+_FROM_TRANSPORT = "_grepvine_from_transport"
 ONE_WAY_FAILED = (
     "the content was read from a stream and cannot be sent again; call put again, or pass "
     "bytes, a Path or a seekable file so that a failed attempt can be retried"
@@ -36,43 +37,61 @@ ONE_SHOT_FAILED = (
 
 
 def _rewindable(file: object) -> bool:
-    """Whether httpx can send a multipart file again: it seeks every file that has ``seek``
-    back to its start, which works unless ``seekable()`` says it cannot."""
-    if not hasattr(file, "seek"):
-        return False
+    """Whether httpx can send a multipart file again from its start: it seeks it back to 0, and
+    reads on from where it is when that fails. A file says so with ``seekable()``; one without
+    it is tried with a seek that moves nowhere."""
     seekable = getattr(file, "seekable", None)
-    if not callable(seekable):
-        return True
-    try:
-        return bool(seekable())
-    except (OSError, ValueError):
+    if callable(seekable):
+        try:
+            return bool(seekable())
+        except (OSError, ValueError):
+            return False
+    seek = getattr(file, "seek", None)
+    if not callable(seek):
         return False
+    try:
+        seek(0, io.SEEK_CUR)
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
 
 
-def _one_shot(stream: object) -> bool:
-    """Whether httpx can send this content only once: an iterator, such as a generator or a
-    file read in chunks, or a multipart upload of a file that cannot seek back to its start.
-    A list of chunks, bytes and seekable files are read again for each attempt."""
+def _replayable_stream(stream: object) -> bool:
+    """Whether httpx can send this content again: bytes, a form or JSON, a list of chunks, or
+    a multipart upload of files that can seek back to their start. Anything else, such as an
+    iterator, a file read in chunks or a stream of the caller's own, is sent once."""
+    if isinstance(stream, httpx.ByteStream):
+        return True
     if isinstance(stream, IteratorByteStream):
         chunks = stream._stream
-        return iter(chunks) is chunks
+        return iter(chunks) is not chunks
     if isinstance(stream, AsyncIteratorByteStream):
         achunks = stream._stream
-        return achunks.__aiter__() is achunks
+        return achunks.__aiter__() is not achunks
     if isinstance(stream, MultipartStream):
-        return any(
-            isinstance(field, FileField)
-            and not isinstance(field.file, bytes | str)
-            and not _rewindable(field.file)
+        return all(
+            not isinstance(field, FileField)
+            or isinstance(field.file, bytes | str)
+            or _rewindable(field.file)
             for field in stream.fields
         )
     return False
 
 
 def replayable(request: httpx.Request) -> bool:
-    """Whether the request's content can be sent again: not put's stream, nor content httpx
-    can read only once. Decided before the request is first sent."""
-    return not request.extensions.get(ONE_WAY) and not _one_shot(request.stream)
+    """Whether the request's content can be sent again. Decided before the request is first
+    sent: a transport may buffer content it reads."""
+    return _replayable_stream(request.stream)
+
+
+def mark_transport_error(exc: httpx.TransportError) -> None:
+    """Mark an error a transport raised: only those are retried, not the same error raised by
+    an event hook or anything else running inside a send."""
+    exc.__dict__[_FROM_TRANSPORT] = True
+
+
+def from_transport(exc: httpx.TransportError) -> bool:
+    return bool(exc.__dict__.get(_FROM_TRANSPORT))
 
 
 @dataclass(frozen=True, slots=True)

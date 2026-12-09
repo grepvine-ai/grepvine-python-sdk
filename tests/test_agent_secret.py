@@ -458,6 +458,24 @@ async def test_a_refusal_of_a_replaced_token_earns_one_extra_resend_only(kind: s
     assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_1", "Bearer gvt_x"]
 
 
+async def test_a_refusal_after_a_redirect_resends_that_hop_only(kind: str) -> None:
+    # The write is answered 303 and never sent again; the GET it leads to is refused for its
+    # token and sent once more with a new one.
+    agent = Agent()
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        agent.answers = [
+            httpx.Response(303, headers={"Location": "/v1/organizations/acme/indexes/docs"}),
+            error(401, "unauthenticated"),
+        ]
+        response = await fx.run(fx.client.http.post("/write", content=b"x", follow_redirects=True))
+    assert response.status_code == 200
+    data = [r for r in agent.service.requests if r.url.path != "/oauth/token"]
+    assert [r.method for r in data] == ["GET", "POST", "GET", "GET"]
+    assert agent.bearers() == ["Bearer gvt_1"] * 3 + ["Bearer gvt_2"]
+    assert [r.status_code for r in response.history] == [303]
+
+
 async def test_a_resend_is_not_counted_as_an_attempt(kind: str) -> None:
     # Refused, then two 503s: the default three attempts still reach the answer.
     agent = Agent()
