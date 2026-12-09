@@ -14,6 +14,7 @@ from typing import Protocol
 
 import httpx
 from httpx._content import AsyncIteratorByteStream, IteratorByteStream
+from httpx._multipart import FileField, MultipartStream
 
 from grepvine.errors import TransportError
 
@@ -32,6 +33,30 @@ ONE_WAY_FAILED = (
     "the content was read from a stream and cannot be sent again; call put again, or pass "
     "bytes, a Path or a seekable file so that a failed attempt can be retried"
 )
+ONE_SHOT_FAILED = (
+    "the content was read from a stream and cannot be sent again; send the request again, or "
+    "pass bytes or a seekable file so that a failed attempt can be retried"
+)
+
+
+def _one_shot(stream: object) -> bool:
+    """Whether httpx can send this content only once: an iterator, such as a generator or a
+    file read in chunks, or a multipart upload of a file that cannot seek back to its start.
+    A list of chunks, bytes and seekable files are read again for each attempt."""
+    if isinstance(stream, IteratorByteStream):
+        chunks = stream._stream
+        return iter(chunks) is chunks
+    if isinstance(stream, AsyncIteratorByteStream):
+        achunks = stream._stream
+        return achunks.__aiter__() is achunks
+    if isinstance(stream, MultipartStream):
+        return any(
+            isinstance(field, FileField)
+            and not isinstance(field.file, bytes | str)
+            and not hasattr(field.file, "seek")
+            for field in stream.fields
+        )
+    return False
 
 
 @contextmanager
@@ -90,18 +115,18 @@ class _Attempts:
         self.attempt = 1
         self.throttled = 0.0
         self.resent = False
-        # Content from an iterator, given to put or straight to ``http``, can be read only once.
-        one_shot = _one_way.get() or isinstance(
-            request.stream, IteratorByteStream | AsyncIteratorByteStream
-        )
-        self.one_way = one_shot and not request.extensions.get(EXCHANGE)
+        # Content given to put as a stream, or to ``http`` as content httpx can read only once.
+        exchange = bool(request.extensions.get(EXCHANGE))
+        self.put_stream = _one_way.get() and not exchange
+        self.one_way = self.put_stream or (_one_shot(request.stream) and not exchange)
         # Every write carries an idempotency key, and every attempt carries the same one.
         if request.method not in _SAFE_METHODS and "idempotency-key" not in request.headers:
             request.headers["Idempotency-Key"] = uuid.uuid4().hex
 
     def after_failure(self, exc: httpx.TransportError) -> float:
         if self.one_way:
-            raise TransportError(f"the request failed: {exc}; {ONE_WAY_FAILED}", cause=exc) from exc
+            why = ONE_WAY_FAILED if self.put_stream else ONE_SHOT_FAILED
+            raise TransportError(f"the request failed: {exc}; {why}", cause=exc) from exc
         if self.attempt >= self.policy.max_attempts:
             raise TransportError(
                 f"the request failed after {self.attempt} attempt(s): {exc}", cause=exc

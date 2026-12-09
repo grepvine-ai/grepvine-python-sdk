@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -278,6 +279,81 @@ async def test_a_request_outliving_many_tokens_is_still_signed_with_the_current_
         agent.answers = [nine_tokens_later]
         await get(fx)
     assert agent.bearers() == ["Bearer gvt_1", "Bearer gvt_1", "Bearer gvt_r8"]
+
+
+class _CutOff(httpx.SyncByteStream, httpx.AsyncByteStream):
+    """A body that breaks off after its first bytes."""
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield b'{"access_'
+        raise httpx.RemoteProtocolError("peer closed connection")
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b'{"access_'
+        raise httpx.RemoteProtocolError("peer closed connection")
+
+
+async def test_a_token_answer_cut_off_is_a_transport_error(kind: str) -> None:
+    agent = Agent()
+    agent.exchanges = [httpx.Response(200, stream=_CutOff())]
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        with pytest.raises(grepvine.TransportError, match="token answer could not be read"):
+            await get(fx)
+    assert agent.bearers() == []
+
+
+async def test_a_refusal_does_not_wait_for_an_exchange_in_progress() -> None:
+    # A refused request drops the token without the exchange's lock, so it never holds its
+    # connection while another thread exchanges.
+    agent = Agent()
+    async with connect("sync", agent.service, api_key=None, agent_secret=SECRET) as fx:
+        fx.client.indexes.get("acme", "docs")
+        auth = fx.client.http.auth
+        request = httpx.Request("GET", "https://api.grepvine.ai/v1/x")
+        request.headers["Authorization"] = "Bearer gvt_1"
+        with auth._lock:
+            thread = threading.Thread(target=auth.refused, args=(request,))
+            thread.start()
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+        assert auth._fresh() is None
+
+
+class _Unseekable:
+    """A file-like object that can be read once and cannot seek."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    def read(self, size: int = -1) -> bytes:
+        data, self._data = self._data, b""
+        return data
+
+
+async def test_content_is_resent_only_when_it_can_be_read_again(kind: str) -> None:
+    # Straight to ``http``: a seekable file (and, with the sync client, a list of chunks) is
+    # resent in full after a refusal; a file that cannot seek is not.
+    agent = Agent()
+    path = "/organizations/acme/indexes/docs"
+    async with connect(kind, agent.service, api_key=None, agent_secret=SECRET) as fx:
+        await get(fx)
+        if kind == "sync":
+            agent.refuse = "Bearer gvt_1"
+            fx.client.http.post(path, content=[b"chunk-1.", b"chunk-2."])
+        agent.refuse = agent.sent[-1]
+        await fx.run(fx.client.http.post(path, files={"f": ("a", io.BytesIO(b"seekable"))}))
+        agent.refuse = agent.sent[-1]
+        with pytest.raises(grepvine.AuthenticationError):
+            await fx.run(fx.client.http.post(path, files={"f": ("a", _Unseekable(b"once"))}))
+    posts = [
+        r.content
+        for r in agent.service.requests
+        if r.method == "POST" and r.url.path == f"/v1{path}"
+    ]
+    expected = [b"chunk-1.chunk-2."] * 2 if kind == "sync" else []
+    assert [c for c in posts if c.startswith(b"chunk")] == expected
+    assert sum(b"seekable" in c for c in posts) == 2
+    assert sum(b"once" in c for c in posts) == 1
 
 
 async def test_a_resend_is_not_counted_as_an_attempt(kind: str) -> None:

@@ -27,7 +27,7 @@ from grepvine._helpers import (
 )
 from grepvine._index import AsyncIndexClient, IndexClient
 from grepvine._retry import AsyncRetryTransport, RetryPolicy, RetryTransport
-from grepvine.errors import APIError, ConfigurationError, map_error
+from grepvine.errors import APIError, ConfigurationError, TransportError, map_error
 
 DEFAULT_TIMEOUT: Final = 60.0
 # An agent token is renewed this many seconds before it expires.
@@ -88,8 +88,12 @@ class _AgentToken(httpx.Auth):
         # The headers of the latest tokens, and of a request marked before the first exchange:
         # a request carrying another header carries a caller's own credentials.
         self._issued: list[str] = ["Bearer "]
+        # One exchange at a time: held while it runs.
         self._lock = threading.Lock()
         self._async_lock = asyncio.Lock()
+        # Guards _current and _issued, never across a request, so a refusal never waits for an
+        # exchange while it holds its connection.
+        self._state = threading.Lock()
 
     @staticmethod
     def _origin_of(request: httpx.Request) -> httpx.URL:
@@ -118,8 +122,7 @@ class _AgentToken(httpx.Auth):
         already replaced it, so that concurrent refusals lead to one exchange. A request with
         other credentials carries no token of ours and drops nothing."""
         bearer = request.headers.get("authorization")
-        # Never held across an await, so the asynchronous client may take it too.
-        with self._lock:
+        with self._state:
             token, _ = self._current
             if token and bearer == f"Bearer {token}":
                 self._current = (token, 0.0)
@@ -155,8 +158,10 @@ class _AgentToken(httpx.Auth):
             )
         # Renewed once less than RENEW_BEFORE seconds are left, or half the lifetime of a token
         # shorter than twice that: each attempt then leaves with time to spare.
-        self._current = (token, _retry.monotonic() + max(lifetime - RENEW_BEFORE, lifetime / 2))
-        self._issued = [*self._issued[-7:], f"Bearer {token}"]
+        renew_at = _retry.monotonic() + max(lifetime - RENEW_BEFORE, lifetime / 2)
+        with self._state:
+            self._current = (token, renew_at)
+            self._issued = [*self._issued[-7:], f"Bearer {token}"]
         return token
 
     def renew(
@@ -168,7 +173,10 @@ class _AgentToken(httpx.Auth):
             with self._lock:
                 if (token := self._fresh()) is None:
                     answer = send(self._exchange())
-                    answer.read()
+                    try:
+                        answer.read()
+                    except httpx.TransportError as exc:
+                        raise _unread(exc) from exc
                     token = self._keep(_exchanged(answer))
         request.headers["Authorization"] = f"Bearer {token}"
 
@@ -180,7 +188,10 @@ class _AgentToken(httpx.Auth):
             async with self._async_lock:
                 if (token := self._fresh()) is None:
                     answer = await send(self._exchange())
-                    await answer.aread()
+                    try:
+                        await answer.aread()
+                    except httpx.TransportError as exc:
+                        raise _unread(exc) from exc
                     token = self._keep(_exchanged(answer))
         request.headers["Authorization"] = f"Bearer {token}"
 
@@ -206,11 +217,15 @@ class _AgentToken(httpx.Auth):
 
 
 def _exchanged(answer: httpx.Response) -> httpx.Response:
-    """The token endpoint's answer to an exchange made before a retry, or its error. An exchange
-    the auth flow makes is checked by the client's response hook instead."""
+    """The token endpoint's answer to an exchange, or its error."""
     if answer.status_code >= 400:
         raise map_error(answer)
     return answer
+
+
+def _unread(exc: httpx.TransportError) -> TransportError:
+    """A token answer whose body could not be read, such as one cut off."""
+    return TransportError(f"the token answer could not be read: {exc}", cause=exc)
 
 
 def _auth(settings: Settings, options: dict[str, Any]) -> _AgentToken | None:
