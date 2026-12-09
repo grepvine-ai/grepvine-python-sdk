@@ -114,9 +114,13 @@ class _AgentToken(httpx.Auth):
         """Keep the token of a successful exchange, and return it."""
         try:
             body = answer.json()
-            token, lifetime = body["access_token"], float(body["expires_in"])
-        except (ValueError, KeyError, TypeError):
-            token, lifetime = None, math.nan
+        except ValueError:
+            body = None
+        body = body if isinstance(body, dict) else {}
+        token, expires_in = body.get("access_token"), body.get("expires_in")
+        lifetime = math.nan
+        if isinstance(expires_in, int | float) and not isinstance(expires_in, bool):
+            lifetime = float(expires_in)
         if not isinstance(token, str) or not token or not 0 < lifetime < math.inf:
             raise APIError(
                 status_code=answer.status_code,

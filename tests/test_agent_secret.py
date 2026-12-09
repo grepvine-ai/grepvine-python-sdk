@@ -344,6 +344,8 @@ async def test_exchanges_have_the_client_timeout(kind: str) -> None:
         {"access_token": "gvt_x", "expires_in": 0},
         {"access_token": "gvt_x", "expires_in": -5},
         {"access_token": "gvt_x", "expires_in": "soon"},
+        {"access_token": "gvt_x", "expires_in": "900"},
+        {"access_token": "gvt_x", "expires_in": True},
         {"access_token": "gvt_x", "expires_in": None},
         {"expires_in": 900},
         {"access_token": "", "expires_in": 900},
