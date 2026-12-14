@@ -38,8 +38,9 @@ class Index:
             key is 1 to 128 characters without whitespace or control characters; a value is at most 1,024 characters without
             control characters. Empty when none was set.
         state (IndexState): Where an index is in its life. `creating`: not usable yet. `ready`: the only state that
-            answers searches. `recreate_required`: answers nothing until it is deleted, created again and its documents
-            written again. `deleting`: deletion is in progress. `delete_failed`: deletion did not finish and is retried.
+            answers searches. `recreate_required`: answers nothing until it is deleted and created again, or recreated by
+            support, and its documents written again. `deleting`: deletion is in progress. `delete_failed`: deletion did not
+            finish and is retried.
         document_count (int): The number of documents in the index.
         content_bytes (int): The total size of the documents' content, in bytes.
         created_at (datetime.datetime): When the index was created.

@@ -41,6 +41,11 @@ def _parse_response(
 
         return response_401
 
+    if response.status_code == 403:
+        response_403 = Error.from_dict(response.json())
+
+        return response_403
+
     response_default = Error.from_dict(response.json())
 
     return response_default
@@ -66,7 +71,7 @@ def sync_detailed(
 
      Changes the signed-in account's password after checking the current one. Every other session of the
     account is signed out; the session that made the request stays signed in, and API keys keep working.
-    A 401 means the current password was wrong.
+    A 403 with code `incorrect_password` means the current password was wrong.
 
     Args:
         body (ChangePasswordRequest): The current password and its replacement.
@@ -99,7 +104,7 @@ def sync(
 
      Changes the signed-in account's password after checking the current one. Every other session of the
     account is signed out; the session that made the request stays signed in, and API keys keep working.
-    A 401 means the current password was wrong.
+    A 403 with code `incorrect_password` means the current password was wrong.
 
     Args:
         body (ChangePasswordRequest): The current password and its replacement.
@@ -127,7 +132,7 @@ async def asyncio_detailed(
 
      Changes the signed-in account's password after checking the current one. Every other session of the
     account is signed out; the session that made the request stays signed in, and API keys keep working.
-    A 401 means the current password was wrong.
+    A 403 with code `incorrect_password` means the current password was wrong.
 
     Args:
         body (ChangePasswordRequest): The current password and its replacement.
@@ -158,7 +163,7 @@ async def asyncio(
 
      Changes the signed-in account's password after checking the current one. Every other session of the
     account is signed out; the session that made the request stays signed in, and API keys keep working.
-    A 401 means the current password was wrong.
+    A 403 with code `incorrect_password` means the current password was wrong.
 
     Args:
         body (ChangePasswordRequest): The current password and its replacement.
