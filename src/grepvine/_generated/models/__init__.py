@@ -67,9 +67,12 @@ from .permission import Permission
 from .put_document_form import PutDocumentForm
 from .put_document_if_none_match import PutDocumentIfNoneMatch
 from .put_object_record import PutObjectRecord
+from .query_count import QueryCount
+from .query_count_group import QueryCountGroup
 from .query_page import QueryPage
 from .query_request import QueryRequest
 from .query_request_mode import QueryRequestMode
+from .query_request_output import QueryRequestOutput
 from .query_result import QueryResult
 from .register_request import RegisterRequest
 from .role import Role
@@ -163,9 +166,12 @@ __all__ = (
     "PutDocumentForm",
     "PutDocumentIfNoneMatch",
     "PutObjectRecord",
+    "QueryCount",
+    "QueryCountGroup",
     "QueryPage",
     "QueryRequest",
     "QueryRequestMode",
+    "QueryRequestOutput",
     "QueryResult",
     "RegisterRequest",
     "Role",

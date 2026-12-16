@@ -12,7 +12,8 @@ request body, its query parameters and its headers by name. An optional argument
 and is then left out of the request. An enum takes its string value, a key/value model takes a
 mapping, and a list of models takes models or mappings. A listing whose page holds only `results`
 and `pagination` gets an iterator over every result on every page; every listing gets a `_page`
-variant that returns one page. Methods return the decoded model of a successful answer; the
+variant that returns one page. A search page may also carry `count`: its iterator then takes
+every output but `count`, which the hand-written `count` covers. Methods return the decoded model of a successful answer; the
 client's HTTPX hooks raise error answers before they reach a method. An operation named in
 sdk-waiters.json, whose work finishes in the background, returns a pending object instead: its
 `result` is the answer, and its `wait` reads another operation until the work is done.
@@ -69,13 +70,13 @@ sdk-waiters.json, whose work finishes in the background, returns a pending objec
 {% macro is_enum_list(prop) -%}
 {{ "yes" if prop.template == "list_property.py.jinja" and prop.inner_property.template == "enum_property.py.jinja" }}
 {%- endmacro %}
-{% macro literal(prop) -%}
-Literal[{% for value in prop.values.values() %}{{ value | tojson }}{{ ", " if not loop.last }}{% endfor %}]
+{% macro literal(prop, skip=[]) -%}
+Literal[{% for value in prop.values.values() | reject("in", skip) %}{{ ", " if not loop.first }}{{ value | tojson }}{% endfor %}]
 {%- endmacro %}
-{# The type an argument accepts. #}
-{% macro accepts(prop) -%}
+{# The type an argument accepts. `skip` names enum values the method does not offer. #}
+{% macro accepts(prop, skip=[]) -%}
 {% if prop.template == "enum_property.py.jinja" -%}
-{{ literal(prop) }}
+{{ literal(prop, skip) }}
 {%- elif is_enum_list(prop) -%}
 builtins.list[{{ literal(prop.inner_property) }}]
 {%- elif is_mapping_model(prop) -%}
@@ -100,14 +101,14 @@ _model({{ prop.class_info.name }}, {{ arg(prop) }})
 {{ arg(prop) }}
 {%- endif %}
 {%- endmacro %}
-{% macro declare(prop) -%}
-{{ arg(prop) }}: {{ accepts(prop) }}{{ " | None = None" if not prop.required }}
+{% macro declare(prop, skip=[]) -%}
+{{ arg(prop) }}: {{ accepts(prop, skip) }}{{ " | None = None" if not prop.required }}
 {%- endmacro %}
-{% macro describe(prop) -%}
+{% macro describe(prop, skip=[]) -%}
 {% set parts = [] %}
 {%- if prop.description %}{% set _ = parts.append(prop.description | safe_for_docstring) %}{% endif %}
 {%- set choice_prop = prop.inner_property if is_enum_list(prop) else prop %}
-{%- if choice_prop.template == "enum_property.py.jinja" %}{% set choices = [] %}{% for value in choice_prop.values.values() %}{% set _ = choices.append("``" ~ (value | tojson) ~ "``") %}{% endfor %}{% set _ = parts.append(("Each one of " if is_enum_list(prop) else "One of ") ~ choices | join(", ") ~ ".") %}{% endif %}
+{%- if choice_prop.template == "enum_property.py.jinja" %}{% set choices = [] %}{% for value in choice_prop.values.values() | reject("in", skip) %}{% set _ = choices.append("``" ~ (value | tojson) ~ "``") %}{% endfor %}{% set _ = parts.append(("Each one of " if is_enum_list(prop) else "One of ") ~ choices | join(", ") ~ ".") %}{% endif %}
 {%- if prop.default is not none and not prop.required and "default" not in (prop.description | safe_for_docstring | lower) %}{% set _ = parts.append("Default: " ~ ((prop.default.raw_value | tojson) if prop.default.raw_value is string else (prop.default.python_code | as_unembedded_code)) ~ ".") %}{% endif %}
 {{- arg(prop) }}:{{ (" " ~ parts | join(" ")) if parts }}
 {%- endmacro %}
@@ -127,7 +128,10 @@ fields to bound parameters (an index's `name` is its `index`).
 {% for p in r.prop.required_properties + r.prop.optional_properties %}{% set _ = page_fields.append(p.name | safe_for_docstring) %}{% endfor %}
 {% for p in r.prop.required_properties if p.name | safe_for_docstring == "results" %}{% set _ = item_types.append(p.inner_property.get_type_string() | as_unembedded_code) %}{% endfor %}
 {% endfor %}
-{% set iterable = paged and item_types and page_fields | sort == ["pagination", "results"] %}
+{# A search page may also carry `count`, which only the `count` output fills: the iterator yields
+   results, so it does not offer an enum value named like such a field. #}
+{% set extras = page_fields | reject("in", ["pagination", "results"]) | list %}
+{% set iterable = paged and item_types and page_fields | reject("equalto", "count") | sort | list == ["pagination", "results"] %}
 {% set positional = [] %}
 {% for p in endpoint.path_parameters if p.python_name not in bound %}{% set _ = positional.append(p) %}{% endfor %}
 {% set fields = [] %}
@@ -148,7 +152,7 @@ self,
 {% endif %}
 {% if body is not none and not flatten %}body: {{ body.prop.get_type_string() | as_unembedded_code }},
 {% endif %}
-{% for p in named + options %}{{ declare(p) }},
+{% for p in named + options %}{{ declare(p, [] if with_page else extras) }},
 {% endfor %}
 {% if with_page %}page: str | None = None,
 {% endif %}
@@ -172,7 +176,7 @@ self,
 
 Args:
 {% for p in documented %}
-    {{ describe(p) | wordwrap(92) | indent(8) }}
+    {{ describe(p, extras if iterator else []) | wordwrap(92) | indent(8) }}
 {% endfor %}
 {% if with_page %}
     page: The ``pagination.next_page_id`` of the previous page; the first page without it.

@@ -9,13 +9,13 @@ import mimetypes
 import os
 import uuid
 from collections.abc import AsyncIterable, AsyncIterator, Iterable, Iterator, Mapping
-from typing import IO, Any
+from typing import IO, Any, Literal
 from urllib.parse import quote
 
 from grepvine import _helpers, _retry
 from grepvine._generated.api.resources import _AsyncIndexClient, _IndexClient
 from grepvine._generated.client import Client as _Connection
-from grepvine._generated.models import DocumentSummary, Index, MutationResult
+from grepvine._generated.models import DocumentSummary, Index, MutationResult, QueryCount
 from grepvine._generated.types import File
 from grepvine._helpers import DocumentInput, MetadataValue, Prefix
 
@@ -284,6 +284,25 @@ class IndexClient(_IndexClient):
             self._organization, self._index, prefix=prefix, delimiter=delimiter, amount=amount
         )
 
+    def count(
+        self,
+        *,
+        pattern: str,
+        mode: Literal["regex", "literal"] | None = None,
+        case_sensitive: bool | None = None,
+        whole_word: bool | None = None,
+        multiline: bool | None = None,
+        filter: str | None = None,
+        prefix: str | None = None,
+        delimiter: str | None = None,
+        amount: int | None = None,
+    ) -> QueryCount:
+        """Count what a search matches, without returning the matches; see ``Search.count``."""
+        options = _helpers._count_options(
+            pattern, mode, case_sensitive, whole_word, multiline, filter, prefix, delimiter, amount
+        )
+        return _helpers._count(self.search_page, (), options)
+
     def wait_until_ready(self, *, timeout: float | None = 300.0, interval: float = 1.0) -> Index:
         """Wait until an index created elsewhere is ready, and return it.
 
@@ -370,6 +389,25 @@ class AsyncIndexClient(_AsyncIndexClient):
         return self._documents.list(
             self._organization, self._index, prefix=prefix, delimiter=delimiter, amount=amount
         )
+
+    async def count(
+        self,
+        *,
+        pattern: str,
+        mode: Literal["regex", "literal"] | None = None,
+        case_sensitive: bool | None = None,
+        whole_word: bool | None = None,
+        multiline: bool | None = None,
+        filter: str | None = None,
+        prefix: str | None = None,
+        delimiter: str | None = None,
+        amount: int | None = None,
+    ) -> QueryCount:
+        """Count what a search matches, without returning the matches; see ``Search.count``."""
+        options = _helpers._count_options(
+            pattern, mode, case_sensitive, whole_word, multiline, filter, prefix, delimiter, amount
+        )
+        return await _helpers._async_count(self.search_page, (), options)
 
     async def wait_until_ready(
         self, *, timeout: float | None = 300.0, interval: float = 1.0

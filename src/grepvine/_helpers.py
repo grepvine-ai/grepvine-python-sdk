@@ -45,6 +45,9 @@ from grepvine._generated.models import (
     MutationResult,
     Pagination,
     Permission,
+    QueryCount,
+    QueryCountGroup,
+    QueryPage,
 )
 from grepvine._generated.types import File
 from grepvine.errors import (
@@ -63,12 +66,14 @@ __all__ = [
     "AsyncDeviceLogin",
     "AsyncDocuments",
     "AsyncIndexes",
+    "AsyncSearch",
     "DeviceLogin",
     "DocumentInput",
     "Documents",
     "Indexes",
     "MetadataValue",
     "Prefix",
+    "Search",
     "paginate",
 ]
 
@@ -418,6 +423,142 @@ class AsyncDocuments(resources.AsyncDocuments):
                 raise _partial(results, keys, batches, exc) from exc
             results.extend(answer.results)
         return results
+
+
+def _count_options(
+    pattern: str,
+    mode: str | None,
+    case_sensitive: bool | None,
+    whole_word: bool | None,
+    multiline: bool | None,
+    filter: str | None,
+    prefix: str | None,
+    delimiter: str | None,
+    amount: int | None,
+) -> dict[str, Any]:
+    return {
+        "pattern": pattern,
+        "mode": mode,
+        "case_sensitive": case_sensitive,
+        "whole_word": whole_word,
+        "multiline": multiline,
+        "filter": filter,
+        "output": "count",
+        "prefix": prefix,
+        "delimiter": delimiter,
+        "amount": amount,
+    }
+
+
+class _Tally:
+    """The count of a whole search, from the count of each of its pages."""
+
+    def __init__(self) -> None:
+        self._groups: dict[str, QueryCountGroup] = {}
+        self._results = 0
+        self._documents = 0
+
+    def add(self, page: QueryPage) -> None:
+        count = page.count
+        if count is None:
+            raise GrepvineError("the service answered a count request without a count")
+        # The totals cover every page so far; a group can appear on several pages.
+        self._results, self._documents = count.total_results, count.total_documents
+        for group in count.groups:
+            seen = self._groups.get(group.prefix)
+            if seen is None:
+                self._groups[group.prefix] = QueryCountGroup(
+                    prefix=group.prefix, results=group.results, documents=group.documents
+                )
+            else:
+                seen.results += group.results
+                seen.documents += group.documents
+
+    def total(self) -> QueryCount:
+        return QueryCount(
+            results=self._results,
+            documents=self._documents,
+            total_results=self._results,
+            total_documents=self._documents,
+            groups=list(self._groups.values()),
+        )
+
+
+def _count(
+    method: Callable[..., Any], args: tuple[Any, ...], options: dict[str, Any]
+) -> QueryCount:
+    tally = _Tally()
+    for page in _page_sequence(method, args, options):
+        tally.add(page)
+    return tally.total()
+
+
+async def _async_count(
+    method: Callable[..., Any], args: tuple[Any, ...], options: dict[str, Any]
+) -> QueryCount:
+    tally = _Tally()
+    async for page in _async_page_sequence(method, args, options):
+        tally.add(page)
+    return tally.total()
+
+
+class Search(resources.Search):
+    def count(
+        self,
+        organization: str,
+        index: str,
+        *,
+        pattern: str,
+        mode: Literal["regex", "literal"] | None = None,
+        case_sensitive: bool | None = None,
+        whole_word: bool | None = None,
+        multiline: bool | None = None,
+        filter: str | None = None,
+        prefix: str | None = None,
+        delimiter: str | None = None,
+        amount: int | None = None,
+    ) -> QueryCount:
+        """Count what a search matches, without returning the matches.
+
+        Counts the results and the documents holding them, over the whole index or the keys
+        under ``prefix``. The pattern options are those of ``query``. With a ``delimiter``,
+        ``groups`` also counts each group of keys in key order, such as each folder under
+        ``prefix`` with ``"/"``; without one it is empty.
+
+        The count covers the whole search, however many requests that takes: ``results`` and
+        ``documents`` equal ``total_results`` and ``total_documents``, and each group appears
+        once. Every group is held in memory; narrow a very large grouping with ``prefix``.
+        ``amount`` is how many groups one request may return.
+
+        To find which documents match, use ``query`` with ``output="documents"``.
+        """
+        options = _count_options(
+            pattern, mode, case_sensitive, whole_word, multiline, filter, prefix, delimiter, amount
+        )
+        return _count(self.query_page, (organization, index), options)
+
+
+class AsyncSearch(resources.AsyncSearch):
+    async def count(
+        self,
+        organization: str,
+        index: str,
+        *,
+        pattern: str,
+        mode: Literal["regex", "literal"] | None = None,
+        case_sensitive: bool | None = None,
+        whole_word: bool | None = None,
+        multiline: bool | None = None,
+        filter: str | None = None,
+        prefix: str | None = None,
+        delimiter: str | None = None,
+        amount: int | None = None,
+    ) -> QueryCount:
+        """Count what a search matches, without returning the matches; see ``Search.count``."""
+        options = _count_options(
+            pattern, mode, case_sensitive, whole_word, multiline, filter, prefix, delimiter, amount
+        )
+        return await _async_count(self.query_page, (organization, index), options)
 
 
 class _KeyRequest(DeviceAuthorizationRequest):

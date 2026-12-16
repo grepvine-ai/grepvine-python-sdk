@@ -24,9 +24,11 @@ from grepvine._helpers import (
     AsyncDeviceLogin,
     AsyncDocuments,
     AsyncIndexes,
+    AsyncSearch,
     DeviceLogin,
     Documents,
     Indexes,
+    Search,
 )
 from grepvine._index import AsyncIndexClient, IndexClient
 from grepvine._retry import RetryPolicy
@@ -712,6 +714,7 @@ class Client(_GeneratedClient):
 
     indexes: Indexes
     documents: Documents
+    search: Search
     device_login: DeviceLogin
 
     def __init__(
@@ -748,6 +751,7 @@ class Client(_GeneratedClient):
         super().__init__(connection)
         self.indexes = Indexes(connection)
         self.documents = Documents(connection)
+        self.search = Search(connection)
         self.device_login = DeviceLogin(connection)
         self._connection = connection
 
@@ -817,6 +821,7 @@ class AsyncClient(_GeneratedAsyncClient):
 
     indexes: AsyncIndexes
     documents: AsyncDocuments
+    search: AsyncSearch
     device_login: AsyncDeviceLogin
 
     def __init__(
@@ -853,6 +858,7 @@ class AsyncClient(_GeneratedAsyncClient):
         super().__init__(connection)
         self.indexes = AsyncIndexes(connection)
         self.documents = AsyncDocuments(connection)
+        self.search = AsyncSearch(connection)
         self.device_login = AsyncDeviceLogin(connection)
         self._connection = connection
 

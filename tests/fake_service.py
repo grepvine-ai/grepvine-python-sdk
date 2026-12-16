@@ -126,6 +126,28 @@ _OPERATORS = {
 }
 
 
+def _count(hits: list[dict[str, Any]], prefix: str, delimiter: str | None) -> dict[str, Any]:
+    """A whole count on one page, grouped by key through the first delimiter after the prefix."""
+    groups: dict[str, dict[str, Any]] = {}
+    keys = set()
+    for hit in hits:
+        key = hit["key"]
+        head, found, _ = key[len(prefix) :].partition(delimiter) if delimiter else ("", "", "")
+        name = prefix + head + delimiter if found and delimiter else key
+        group = groups.setdefault(name, {"prefix": name, "results": 0, "documents": 0})
+        group["results"] += 1
+        group["documents"] += key not in keys
+        keys.add(key)
+    totals = {"results": len(hits), "documents": len(keys)}
+    count = {
+        **totals,
+        "total_results": len(hits),
+        "total_documents": len(keys),
+        "groups": list(groups.values()) if delimiter else [],
+    }
+    return {"results": [], "pagination": {"next_page_id": "", "has_next": False}, "count": count}
+
+
 def _matches_filter(document: Document, expression: str | None) -> bool:
     if not expression:
         return True
@@ -656,11 +678,14 @@ class FakeGrepvine:
         except re.error as error:
             raise Refused(400, "invalid_pattern", f"the pattern cannot be read: {error}") from None
         before, after = body.get("lines_before", 0), body.get("lines_after", 0)
+        prefix, output = body.get("prefix") or "", body.get("output", "matches")
         hits = []
         for key in sorted(index.documents):
             document = index.documents[key]
-            if not document.summary()["searchable"] or not _matches_filter(
-                document, body.get("filter")
+            if (
+                not document.summary()["searchable"]
+                or not _matches_filter(document, body.get("filter"))
+                or not key.startswith(prefix)
             ):
                 continue
             lines = document.content.decode().splitlines()
@@ -718,5 +743,9 @@ class FakeGrepvine:
                         }
                     )
                 offset += len(text.encode()) + 1
+        if output == "documents":
+            hits = list({hit["key"]: hit for hit in reversed(hits)}.values())[::-1]
+        if output == "count":
+            return 200, _count(hits, prefix, body.get("delimiter"))
         items, pagination = _page(hits, request)
         return 200, {"results": items, "pagination": pagination}

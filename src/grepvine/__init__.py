@@ -18,7 +18,6 @@ from grepvine._generated.api.resources import (
     AsyncManagers,
     AsyncMembers,
     AsyncOrganizations,
-    AsyncSearch,
     AsyncSecrets,
     Connections,
     IndexCreation,
@@ -26,7 +25,6 @@ from grepvine._generated.api.resources import (
     Managers,
     Members,
     Organizations,
-    Search,
     Secrets,
 )
 from grepvine._helpers import *

@@ -88,6 +88,71 @@ async def test_search_page(fx: Flavor, service: Service) -> None:
     assert service.json(0)["filter"] == "path STARTSWITH 'src/'"
 
 
+def counted(
+    totals: tuple[int, int], groups: list[tuple[str, int, int]], next_page_id: str = ""
+) -> dict[str, Any]:
+    count = {
+        "total_results": totals[0],
+        "total_documents": totals[1],
+        "results": sum(group[1] for group in groups),
+        "documents": sum(group[2] for group in groups),
+        "groups": [
+            {"prefix": prefix, "results": results, "documents": documents}
+            for prefix, results, documents in groups
+        ],
+    }
+    return {**page_json([], next_page_id), "count": count}
+
+
+async def test_count_follows_pages_and_merges_groups(fx: Flavor, service: Service) -> None:
+    service.reply(
+        httpx.Response(200, json=counted((5, 3), [("src/a/", 2, 1), ("src/b/", 3, 2)], "p2")),
+        httpx.Response(200, json=counted((5, 3), [], "p3")),
+        httpx.Response(200, json=counted((9, 5), [("src/b/", 1, 1), ("src/c/", 3, 1)])),
+    )
+    index = fx.client.index("acme/docs")
+    count = await fx.run(index.count(pattern="x", prefix="src/", delimiter="/", amount=2))
+    assert count.to_dict() == {
+        "total_results": 9,
+        "total_documents": 5,
+        "results": 9,
+        "documents": 5,
+        "groups": [
+            {"prefix": "src/a/", "results": 2, "documents": 1},
+            {"prefix": "src/b/", "results": 4, "documents": 3},
+            {"prefix": "src/c/", "results": 3, "documents": 1},
+        ],
+    }
+    assert [request.url.params.get("page") for request in service.requests] == [None, "p2", "p3"]
+    for position, request in enumerate(service.requests):
+        assert request.url.params["amount"] == "2"
+        sent = service.json(position)
+        assert (sent["pattern"], sent["output"]) == ("x", "count")
+        assert (sent["prefix"], sent["delimiter"]) == ("src/", "/")
+
+
+async def test_search_resource_counts_too(fx: Flavor, service: Service) -> None:
+    service.reply(httpx.Response(200, json=counted((4, 2), [])))
+    count = await fx.run(fx.client.search.count("acme", "docs", pattern="x", mode="literal"))
+    assert (count.total_results, count.total_documents, count.groups) == (4, 2, [])
+    sent = service.json(0)
+    assert (sent["mode"], sent["output"]) == ("literal", "count")
+    assert "prefix" not in sent and "delimiter" not in sent
+
+
+async def test_count_refuses_an_answer_without_a_count(fx: Flavor, service: Service) -> None:
+    service.reply(httpx.Response(200, json=page_json([])))
+    with pytest.raises(grepvine.GrepvineError, match="without a count"):
+        await fx.run(fx.client.index("acme/docs").count(pattern="x"))
+
+
+async def test_search_page_returns_one_page_of_a_count(fx: Flavor, service: Service) -> None:
+    service.reply(httpx.Response(200, json=counted((3, 2), [], "p2")))
+    page = await fx.run(fx.client.index("acme/docs").search_page(pattern="x", output="count"))
+    assert page.count is not None and page.count.total_documents == 2
+    assert page.pagination.has_next and service.json(0)["output"] == "count"
+
+
 async def test_put_takes_bytes_text_or_a_file_with_plain_metadata(
     fx: Flavor, service: Service
 ) -> None:

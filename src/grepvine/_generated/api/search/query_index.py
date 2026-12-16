@@ -88,7 +88,9 @@ def sync_detailed(
     filter restricts the search to matching documents, and context lines can be returned around each
     result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern` or
     `invalid_filter`. Continue with `page` while `has_next` is true: a page can be empty while more
-    results follow.
+    results follow. Set `output` to `documents` to list only the matching documents, or to `count` to
+    count results and documents, grouped by key with `delimiter`; narrow any search to keys under
+    `prefix`.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and
@@ -142,7 +144,9 @@ def sync(
     filter restricts the search to matching documents, and context lines can be returned around each
     result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern` or
     `invalid_filter`. Continue with `page` while `has_next` is true: a page can be empty while more
-    results follow.
+    results follow. Set `output` to `documents` to list only the matching documents, or to `count` to
+    count results and documents, grouped by key with `delimiter`; narrow any search to keys under
+    `prefix`.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and
@@ -191,7 +195,9 @@ async def asyncio_detailed(
     filter restricts the search to matching documents, and context lines can be returned around each
     result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern` or
     `invalid_filter`. Continue with `page` while `has_next` is true: a page can be empty while more
-    results follow.
+    results follow. Set `output` to `documents` to list only the matching documents, or to `count` to
+    count results and documents, grouped by key with `delimiter`; narrow any search to keys under
+    `prefix`.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and
@@ -243,7 +249,9 @@ async def asyncio(
     filter restricts the search to matching documents, and context lines can be returned around each
     result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern` or
     `invalid_filter`. Continue with `page` while `has_next` is true: a page can be empty while more
-    results follow.
+    results follow. Set `output` to `documents` to list only the matching documents, or to `count` to
+    count results and documents, grouped by key with `delimiter`; narrow any search to keys under
+    `prefix`.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and
