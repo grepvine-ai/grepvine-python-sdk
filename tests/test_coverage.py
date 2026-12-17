@@ -136,6 +136,7 @@ def test_resources_have_no_other_operation_methods() -> None:
     helpers = {
         "indexes": {"wait_until_ready"},
         "documents": {"put_many"},
+        "search": {"count"},
         "device_login": {"authorize"},
     }
     client = grepvine.Client(trust_env=False)
@@ -158,7 +159,7 @@ def test_index_client_has_no_other_methods() -> None:
         if not name.startswith("_"):
             names.add(snake(name))
     names |= {f"{name}_page" for name in ("search", "list")}
-    helpers = {"put", "put_many", "wait_until_ready"}
+    helpers = {"put", "put_many", "count", "wait_until_ready"}
     index = grepvine.Client(trust_env=False).index("acme/docs")
     public = {
         attribute

@@ -56,7 +56,10 @@ generator cannot know.
   model such as `IndexTags` takes a mapping, and a list of models takes
   models or mappings. A listing (an operation with a `page` parameter) gets a
   `_page` method that returns one page, and, when its page holds only
-  `results` and `pagination`, an iterator method over every result. Docstrings
+  `results` and `pagination`, an iterator method over every result. A search
+  page may also carry `count`, which only the `count` output fills: its
+  iterator takes every output but `count`, and `count` is hand-written.
+  Docstrings
   carry the contract's descriptions, enum values and defaults.
   `generate.py` fails when a body field has the name of a parameter of the
   same operation, since both would be keyword arguments.
@@ -103,10 +106,10 @@ generator cannot know.
 | --- | --- |
 | `src/grepvine/_client.py` | `Client` and `AsyncClient`, built on the root classes: options, the `httpx.Client` subclasses whose `send` retries and raises the SDK's errors (`_HTTP`, `_AsyncHTTP`), bearer authentication, the agent token (`_AgentToken`, an `httpx.Auth` that signs requests to the service, exchanges the secret and refreshes a refused token), the session after `account.login`, closing, `client.index`, and the default client behind `grepvine.index`. |
 | `src/grepvine/_config.py` | Settings resolved like `gv`: argument, environment variable, configuration file, default. |
-| `src/grepvine/_index.py` | `IndexClient` and `AsyncIndexClient` on the scoped classes: `put` (text, bytes, a path, a file, or chunks and async chunks streamed with a form it writes itself), `put_many`, `list` with prefixes, `wait_until_ready`. |
+| `src/grepvine/_index.py` | `IndexClient` and `AsyncIndexClient` on the scoped classes: `put` (text, bytes, a path, a file, or chunks and async chunks streamed with a form it writes itself), `put_many`, `list` with prefixes, `count`, `wait_until_ready`. |
 | `src/grepvine/errors.py` | The exceptions, and `map_error`, the one function every error answer goes through. |
 | `src/grepvine/_retry.py` | `RetryPolicy` and the retry decisions of `send` (`_Attempts`), which also add the `Idempotency-Key` of every write, and the rules for content that can be sent only once. |
-| `src/grepvine/_helpers.py` | `paginate`, `Prefix`, and subclasses of three resource classes adding `indexes.wait_until_ready`, `documents.put_many`, `documents.list` (which also yields prefixes) and `device_login.authorize`. |
+| `src/grepvine/_helpers.py` | `paginate`, `Prefix`, and subclasses of four resource classes adding `indexes.wait_until_ready`, `documents.put_many`, `documents.list` (which also yields prefixes), `search.count` (which follows the pages of a count and adds up its groups) and `device_login.authorize`. |
 | `src/grepvine/models.py` | Exports the models under their API names. |
 
 Retries live in `send` of the client's `httpx.Client` subclass, above
@@ -140,7 +143,7 @@ retries (`_after_failure` returns None). `send` raises the SDK's error for the
 final answer, before the operation decodes it, so methods return only
 successful answers; a response hook would run inside each attempt, before the
 auth step could refresh a refused token. The helpers keep the names the TypeScript SDK uses
-(`paginate`, `waitUntilReady`, `authorize`, `putMany`).
+(`paginate`, `waitUntilReady`, `authorize`, `putMany`, `count`).
 
 A client reads `GREPVINE_API_KEY`, `GREPVINE_AGENT_SECRET`, `GREPVINE_API_ENDPOINT`,
 `GREPVINE_ORGANIZATION` and `gv`'s configuration file unless created with

@@ -21,7 +21,7 @@
   template, so every operation gets them. A new operation gets its method
   from the generator once the map has an entry. Keep helper names aligned
   with TypeScript: `paginate`, `wait_until_ready` / `waitUntilReady`,
-  `authorize`, `put_many` / `putMany`.
+  `authorize`, `put_many` / `putMany`, `count`.
 - User-facing text (README, docstrings, error messages) never says
   "generated", "raw", "convenience", "wrapper" or "layer", and never mentions
   service internals such as storage, caches or background maintenance. Contributor material belongs in

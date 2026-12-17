@@ -183,6 +183,35 @@ A result carries the covered `text`, its `line_number`, the context lines, and
 the `matches` as byte offsets within the document. An option left out, or
 passed as `None`, takes the service's default.
 
+### Counting and listing matching documents
+
+`count` counts what a search matches without returning the matches. It covers
+the whole search, however many requests that takes:
+
+```python
+count = index.count(
+    pattern="TODO",
+    prefix="src/",  # only keys under src/
+    delimiter="/",  # one group per folder under the prefix
+)
+print(f"{count.total_results} results in {count.total_documents} documents")
+for group in count.groups:
+    print(f"{group.prefix}: {group.results} in {group.documents}")
+```
+
+Without a `delimiter`, `groups` is empty. To find which documents match, ask
+`search` for one result per document, the cheapest search that returns
+results:
+
+```python
+for hit in index.search(pattern="TODO", output="documents"):
+    print(hit.key)
+```
+
+`search_page` with `output="count"` returns one page of a count: its
+`total_results` and `total_documents` are final only when
+`pagination.has_next` is false, and its `groups` cover that page alone.
+
 Filters are expressions over document metadata, such as
 `path STARTSWITH 'docs/' AND mtime >= (CURRENT_DATE - INTERVAL '3 days')`.
 `put_many` records `path` and `size` metadata on every document it stores, so

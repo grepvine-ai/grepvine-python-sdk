@@ -8,6 +8,7 @@ from attrs import define as _attrs_define
 from ..types import UNSET, Unset
 
 from ..models.query_request_mode import QueryRequestMode
+from ..models.query_request_output import QueryRequestOutput
 
 
 T = TypeVar("T", bound="QueryRequest")
@@ -35,6 +36,17 @@ class QueryRequest:
             AND size < 1048576`. At most 8,192 characters. Omit it to search every document.
         lines_before (int): How many lines before each result to return with it, from the same document. Default: 0.
         lines_after (int): How many lines after each result to return with it, from the same document. Default: 0.
+        output (QueryRequestOutput): What a page returns. `matches` (the default) returns every result. `documents`
+            returns one result per matching document, its first, and is the cheapest way to find which documents match;
+            `amount` then counts documents. `count` returns no results, only `count`: how many results and documents the
+            page covered, grouped by `delimiter` when it is set. A count can take several pages on a large index:
+            `total_results` and `total_documents` count every page so far, and are final once `has_next` is false. Default:
+            QueryRequestOutput.MATCHES.
+        prefix (str): Search only the documents whose keys start with this prefix, compared byte for byte. At most 1,024
+            bytes.
+        delimiter (str): With `output` `count`, count each matching document in the group named by its key through the
+            first delimiter after `prefix`, or by its whole key when no delimiter follows, as `common_prefixes` fold keys in
+            a document listing. A page then holds at most `amount` groups. Valid only with `count`.
     """
 
     pattern: str
@@ -45,6 +57,9 @@ class QueryRequest:
     filter_: str | None = None
     lines_before: int = 0
     lines_after: int = 0
+    output: QueryRequestOutput = QueryRequestOutput.MATCHES
+    prefix: str | None = None
+    delimiter: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         pattern = self.pattern
@@ -65,6 +80,15 @@ class QueryRequest:
         lines_before = _lines_before_value
         _lines_after_value = UNSET if self.lines_after is None else self.lines_after
         lines_after = _lines_after_value
+        _output_value = UNSET if self.output is None else self.output
+        output: str | Unset = UNSET
+        if not isinstance(_output_value, Unset):
+            output = _output_value.value
+
+        _prefix_value = UNSET if self.prefix is None else self.prefix
+        prefix = _prefix_value
+        _delimiter_value = UNSET if self.delimiter is None else self.delimiter
+        delimiter = _delimiter_value
 
         field_dict: dict[str, Any] = {}
 
@@ -87,6 +111,12 @@ class QueryRequest:
             field_dict["lines_before"] = lines_before
         if lines_after is not UNSET:
             field_dict["lines_after"] = lines_after
+        if output is not UNSET:
+            field_dict["output"] = output
+        if prefix is not UNSET:
+            field_dict["prefix"] = prefix
+        if delimiter is not UNSET:
+            field_dict["delimiter"] = delimiter
 
         return field_dict
 
@@ -114,6 +144,17 @@ class QueryRequest:
 
         lines_after = d.pop("lines_after", UNSET)
 
+        _output = d.pop("output", UNSET)
+        output: QueryRequestOutput | Unset
+        if isinstance(_output, Unset):
+            output = UNSET
+        else:
+            output = QueryRequestOutput(_output)
+
+        prefix = d.pop("prefix", UNSET)
+
+        delimiter = d.pop("delimiter", UNSET)
+
         query_request = cls(
             pattern=pattern,
             mode=(QueryRequestMode.REGEX if isinstance(mode, Unset) else mode),
@@ -123,6 +164,9 @@ class QueryRequest:
             filter_=(None if isinstance(filter_, Unset) else filter_),
             lines_before=(0 if isinstance(lines_before, Unset) else lines_before),
             lines_after=(0 if isinstance(lines_after, Unset) else lines_after),
+            output=(QueryRequestOutput.MATCHES if isinstance(output, Unset) else output),
+            prefix=(None if isinstance(prefix, Unset) else prefix),
+            delimiter=(None if isinstance(delimiter, Unset) else delimiter),
         )
 
         return query_request

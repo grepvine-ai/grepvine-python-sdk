@@ -62,6 +62,7 @@ from ..models.put_document_if_none_match import PutDocumentIfNoneMatch
 from ..models.query_page import QueryPage
 from ..models.query_request import QueryRequest
 from ..models.query_request_mode import QueryRequestMode
+from ..models.query_request_output import QueryRequestOutput
 from ..models.query_result import QueryResult
 from ..models.register_request import RegisterRequest
 from ..models.search_from import SearchFrom
@@ -1616,6 +1617,9 @@ class Search:
         filter: str | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
+        output: Literal["matches", "documents"] | None = None,
+        prefix: str | None = None,
+        delimiter: str | None = None,
         amount: int | None = None,
     ) -> Iterator[QueryResult]:
         """Search an index: every result, page after page.
@@ -1624,7 +1628,9 @@ class Search:
         returns each match with the lines it covers, sorted by key, then line, then offset. A metadata
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
-        or `invalid_filter`.
+        or `invalid_filter`. Set `output` to `documents` to list only the matching documents, or to
+        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
+        keys under `prefix`.
 
         Args:
             organization: A name: of an account, an organization or an agent. Accounts and organizations
@@ -1655,6 +1661,19 @@ class Search:
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
                 Default: 0.
+            output: What a page returns. `matches` (the default) returns every result. `documents`
+                returns one result per matching document, its first, and is the cheapest way to find which
+                documents match; `amount` then counts documents. `count` returns no results, only `count`:
+                how many results and documents the page covered, grouped by `delimiter` when it is set. A
+                count can take several pages on a large index: `total_results` and `total_documents` count
+                every page so far, and are final once `has_next` is false. One of ``"matches"``,
+                ``"documents"``.
+            prefix: Search only the documents whose keys start with this prefix, compared byte for byte.
+                At most 1,024 bytes.
+            delimiter: With `output` `count`, count each matching document in the group named by its key
+                through the first delimiter after `prefix`, or by its whole key when no delimiter follows,
+                as `common_prefixes` fold keys in a document listing. A page then holds at most `amount`
+                groups. Valid only with `count`.
             amount: Default: 50.
 
         Returns:
@@ -1685,6 +1704,12 @@ class Search:
             fields["lines_before"] = lines_before
         if lines_after is not None:
             fields["lines_after"] = lines_after
+        if output is not None:
+            fields["output"] = QueryRequestOutput(output)
+        if prefix is not None:
+            fields["prefix"] = prefix
+        if delimiter is not None:
+            fields["delimiter"] = delimiter
         kwargs["body"] = QueryRequest(**fields)
 
         return _pages(query_index.sync_detailed, kwargs)
@@ -1702,6 +1727,9 @@ class Search:
         filter: str | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
+        output: Literal["matches", "documents", "count"] | None = None,
+        prefix: str | None = None,
+        delimiter: str | None = None,
         amount: int | None = None,
         page: str | None = None,
     ) -> QueryPage:
@@ -1712,7 +1740,9 @@ class Search:
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
         or `invalid_filter`. Continue with `page` while `has_next` is true: a page can be empty while
-        more results follow.
+        more results follow. Set `output` to `documents` to list only the matching documents, or to
+        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
+        keys under `prefix`.
 
         Args:
             organization: A name: of an account, an organization or an agent. Accounts and organizations
@@ -1743,6 +1773,19 @@ class Search:
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
                 Default: 0.
+            output: What a page returns. `matches` (the default) returns every result. `documents`
+                returns one result per matching document, its first, and is the cheapest way to find which
+                documents match; `amount` then counts documents. `count` returns no results, only `count`:
+                how many results and documents the page covered, grouped by `delimiter` when it is set. A
+                count can take several pages on a large index: `total_results` and `total_documents` count
+                every page so far, and are final once `has_next` is false. One of ``"matches"``,
+                ``"documents"``, ``"count"``.
+            prefix: Search only the documents whose keys start with this prefix, compared byte for byte.
+                At most 1,024 bytes.
+            delimiter: With `output` `count`, count each matching document in the group named by its key
+                through the first delimiter after `prefix`, or by its whole key when no delimiter follows,
+                as `common_prefixes` fold keys in a document listing. A page then holds at most `amount`
+                groups. Valid only with `count`.
             amount: Default: 50.
             page: The ``pagination.next_page_id`` of the previous page; the first page without it.
 
@@ -1774,6 +1817,12 @@ class Search:
             fields["lines_before"] = lines_before
         if lines_after is not None:
             fields["lines_after"] = lines_after
+        if output is not None:
+            fields["output"] = QueryRequestOutput(output)
+        if prefix is not None:
+            fields["prefix"] = prefix
+        if delimiter is not None:
+            fields["delimiter"] = delimiter
         kwargs["body"] = QueryRequest(**fields)
 
         if page is not None:
@@ -2762,6 +2811,9 @@ class _IndexClient:
         filter: str | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
+        output: Literal["matches", "documents"] | None = None,
+        prefix: str | None = None,
+        delimiter: str | None = None,
         amount: int | None = None,
     ) -> Iterator[QueryResult]:
         """Search an index: every result, page after page.
@@ -2770,7 +2822,9 @@ class _IndexClient:
         returns each match with the lines it covers, sorted by key, then line, then offset. A metadata
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
-        or `invalid_filter`.
+        or `invalid_filter`. Set `output` to `documents` to list only the matching documents, or to
+        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
+        keys under `prefix`.
 
         Args:
             pattern: What to search for: an RE2 regular expression, or literal text when `mode` is
@@ -2794,6 +2848,19 @@ class _IndexClient:
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
                 Default: 0.
+            output: What a page returns. `matches` (the default) returns every result. `documents`
+                returns one result per matching document, its first, and is the cheapest way to find which
+                documents match; `amount` then counts documents. `count` returns no results, only `count`:
+                how many results and documents the page covered, grouped by `delimiter` when it is set. A
+                count can take several pages on a large index: `total_results` and `total_documents` count
+                every page so far, and are final once `has_next` is false. One of ``"matches"``,
+                ``"documents"``.
+            prefix: Search only the documents whose keys start with this prefix, compared byte for byte.
+                At most 1,024 bytes.
+            delimiter: With `output` `count`, count each matching document in the group named by its key
+                through the first delimiter after `prefix`, or by its whole key when no delimiter follows,
+                as `common_prefixes` fold keys in a document listing. A page then holds at most `amount`
+                groups. Valid only with `count`.
             amount: Default: 50.
 
         Returns:
@@ -2824,6 +2891,12 @@ class _IndexClient:
             fields["lines_before"] = lines_before
         if lines_after is not None:
             fields["lines_after"] = lines_after
+        if output is not None:
+            fields["output"] = QueryRequestOutput(output)
+        if prefix is not None:
+            fields["prefix"] = prefix
+        if delimiter is not None:
+            fields["delimiter"] = delimiter
         kwargs["body"] = QueryRequest(**fields)
 
         return _pages(query_index.sync_detailed, kwargs)
@@ -2839,6 +2912,9 @@ class _IndexClient:
         filter: str | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
+        output: Literal["matches", "documents", "count"] | None = None,
+        prefix: str | None = None,
+        delimiter: str | None = None,
         amount: int | None = None,
         page: str | None = None,
     ) -> QueryPage:
@@ -2849,7 +2925,9 @@ class _IndexClient:
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
         or `invalid_filter`. Continue with `page` while `has_next` is true: a page can be empty while
-        more results follow.
+        more results follow. Set `output` to `documents` to list only the matching documents, or to
+        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
+        keys under `prefix`.
 
         Args:
             pattern: What to search for: an RE2 regular expression, or literal text when `mode` is
@@ -2873,6 +2951,19 @@ class _IndexClient:
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
                 Default: 0.
+            output: What a page returns. `matches` (the default) returns every result. `documents`
+                returns one result per matching document, its first, and is the cheapest way to find which
+                documents match; `amount` then counts documents. `count` returns no results, only `count`:
+                how many results and documents the page covered, grouped by `delimiter` when it is set. A
+                count can take several pages on a large index: `total_results` and `total_documents` count
+                every page so far, and are final once `has_next` is false. One of ``"matches"``,
+                ``"documents"``, ``"count"``.
+            prefix: Search only the documents whose keys start with this prefix, compared byte for byte.
+                At most 1,024 bytes.
+            delimiter: With `output` `count`, count each matching document in the group named by its key
+                through the first delimiter after `prefix`, or by its whole key when no delimiter follows,
+                as `common_prefixes` fold keys in a document listing. A page then holds at most `amount`
+                groups. Valid only with `count`.
             amount: Default: 50.
             page: The ``pagination.next_page_id`` of the previous page; the first page without it.
 
@@ -2904,6 +2995,12 @@ class _IndexClient:
             fields["lines_before"] = lines_before
         if lines_after is not None:
             fields["lines_after"] = lines_after
+        if output is not None:
+            fields["output"] = QueryRequestOutput(output)
+        if prefix is not None:
+            fields["prefix"] = prefix
+        if delimiter is not None:
+            fields["delimiter"] = delimiter
         kwargs["body"] = QueryRequest(**fields)
 
         if page is not None:
@@ -4616,6 +4713,9 @@ class AsyncSearch:
         filter: str | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
+        output: Literal["matches", "documents"] | None = None,
+        prefix: str | None = None,
+        delimiter: str | None = None,
         amount: int | None = None,
     ) -> AsyncIterator[QueryResult]:
         """Search an index: every result, page after page.
@@ -4624,7 +4724,9 @@ class AsyncSearch:
         returns each match with the lines it covers, sorted by key, then line, then offset. A metadata
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
-        or `invalid_filter`.
+        or `invalid_filter`. Set `output` to `documents` to list only the matching documents, or to
+        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
+        keys under `prefix`.
 
         Args:
             organization: A name: of an account, an organization or an agent. Accounts and organizations
@@ -4655,6 +4757,19 @@ class AsyncSearch:
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
                 Default: 0.
+            output: What a page returns. `matches` (the default) returns every result. `documents`
+                returns one result per matching document, its first, and is the cheapest way to find which
+                documents match; `amount` then counts documents. `count` returns no results, only `count`:
+                how many results and documents the page covered, grouped by `delimiter` when it is set. A
+                count can take several pages on a large index: `total_results` and `total_documents` count
+                every page so far, and are final once `has_next` is false. One of ``"matches"``,
+                ``"documents"``.
+            prefix: Search only the documents whose keys start with this prefix, compared byte for byte.
+                At most 1,024 bytes.
+            delimiter: With `output` `count`, count each matching document in the group named by its key
+                through the first delimiter after `prefix`, or by its whole key when no delimiter follows,
+                as `common_prefixes` fold keys in a document listing. A page then holds at most `amount`
+                groups. Valid only with `count`.
             amount: Default: 50.
 
         Returns:
@@ -4685,6 +4800,12 @@ class AsyncSearch:
             fields["lines_before"] = lines_before
         if lines_after is not None:
             fields["lines_after"] = lines_after
+        if output is not None:
+            fields["output"] = QueryRequestOutput(output)
+        if prefix is not None:
+            fields["prefix"] = prefix
+        if delimiter is not None:
+            fields["delimiter"] = delimiter
         kwargs["body"] = QueryRequest(**fields)
 
         return _async_pages(query_index.asyncio_detailed, kwargs)
@@ -4702,6 +4823,9 @@ class AsyncSearch:
         filter: str | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
+        output: Literal["matches", "documents", "count"] | None = None,
+        prefix: str | None = None,
+        delimiter: str | None = None,
         amount: int | None = None,
         page: str | None = None,
     ) -> QueryPage:
@@ -4712,7 +4836,9 @@ class AsyncSearch:
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
         or `invalid_filter`. Continue with `page` while `has_next` is true: a page can be empty while
-        more results follow.
+        more results follow. Set `output` to `documents` to list only the matching documents, or to
+        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
+        keys under `prefix`.
 
         Args:
             organization: A name: of an account, an organization or an agent. Accounts and organizations
@@ -4743,6 +4869,19 @@ class AsyncSearch:
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
                 Default: 0.
+            output: What a page returns. `matches` (the default) returns every result. `documents`
+                returns one result per matching document, its first, and is the cheapest way to find which
+                documents match; `amount` then counts documents. `count` returns no results, only `count`:
+                how many results and documents the page covered, grouped by `delimiter` when it is set. A
+                count can take several pages on a large index: `total_results` and `total_documents` count
+                every page so far, and are final once `has_next` is false. One of ``"matches"``,
+                ``"documents"``, ``"count"``.
+            prefix: Search only the documents whose keys start with this prefix, compared byte for byte.
+                At most 1,024 bytes.
+            delimiter: With `output` `count`, count each matching document in the group named by its key
+                through the first delimiter after `prefix`, or by its whole key when no delimiter follows,
+                as `common_prefixes` fold keys in a document listing. A page then holds at most `amount`
+                groups. Valid only with `count`.
             amount: Default: 50.
             page: The ``pagination.next_page_id`` of the previous page; the first page without it.
 
@@ -4774,6 +4913,12 @@ class AsyncSearch:
             fields["lines_before"] = lines_before
         if lines_after is not None:
             fields["lines_after"] = lines_after
+        if output is not None:
+            fields["output"] = QueryRequestOutput(output)
+        if prefix is not None:
+            fields["prefix"] = prefix
+        if delimiter is not None:
+            fields["delimiter"] = delimiter
         kwargs["body"] = QueryRequest(**fields)
 
         if page is not None:
@@ -5762,6 +5907,9 @@ class _AsyncIndexClient:
         filter: str | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
+        output: Literal["matches", "documents"] | None = None,
+        prefix: str | None = None,
+        delimiter: str | None = None,
         amount: int | None = None,
     ) -> AsyncIterator[QueryResult]:
         """Search an index: every result, page after page.
@@ -5770,7 +5918,9 @@ class _AsyncIndexClient:
         returns each match with the lines it covers, sorted by key, then line, then offset. A metadata
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
-        or `invalid_filter`.
+        or `invalid_filter`. Set `output` to `documents` to list only the matching documents, or to
+        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
+        keys under `prefix`.
 
         Args:
             pattern: What to search for: an RE2 regular expression, or literal text when `mode` is
@@ -5794,6 +5944,19 @@ class _AsyncIndexClient:
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
                 Default: 0.
+            output: What a page returns. `matches` (the default) returns every result. `documents`
+                returns one result per matching document, its first, and is the cheapest way to find which
+                documents match; `amount` then counts documents. `count` returns no results, only `count`:
+                how many results and documents the page covered, grouped by `delimiter` when it is set. A
+                count can take several pages on a large index: `total_results` and `total_documents` count
+                every page so far, and are final once `has_next` is false. One of ``"matches"``,
+                ``"documents"``.
+            prefix: Search only the documents whose keys start with this prefix, compared byte for byte.
+                At most 1,024 bytes.
+            delimiter: With `output` `count`, count each matching document in the group named by its key
+                through the first delimiter after `prefix`, or by its whole key when no delimiter follows,
+                as `common_prefixes` fold keys in a document listing. A page then holds at most `amount`
+                groups. Valid only with `count`.
             amount: Default: 50.
 
         Returns:
@@ -5824,6 +5987,12 @@ class _AsyncIndexClient:
             fields["lines_before"] = lines_before
         if lines_after is not None:
             fields["lines_after"] = lines_after
+        if output is not None:
+            fields["output"] = QueryRequestOutput(output)
+        if prefix is not None:
+            fields["prefix"] = prefix
+        if delimiter is not None:
+            fields["delimiter"] = delimiter
         kwargs["body"] = QueryRequest(**fields)
 
         return _async_pages(query_index.asyncio_detailed, kwargs)
@@ -5839,6 +6008,9 @@ class _AsyncIndexClient:
         filter: str | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
+        output: Literal["matches", "documents", "count"] | None = None,
+        prefix: str | None = None,
+        delimiter: str | None = None,
         amount: int | None = None,
         page: str | None = None,
     ) -> QueryPage:
@@ -5849,7 +6021,9 @@ class _AsyncIndexClient:
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
         or `invalid_filter`. Continue with `page` while `has_next` is true: a page can be empty while
-        more results follow.
+        more results follow. Set `output` to `documents` to list only the matching documents, or to
+        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
+        keys under `prefix`.
 
         Args:
             pattern: What to search for: an RE2 regular expression, or literal text when `mode` is
@@ -5873,6 +6047,19 @@ class _AsyncIndexClient:
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
                 Default: 0.
+            output: What a page returns. `matches` (the default) returns every result. `documents`
+                returns one result per matching document, its first, and is the cheapest way to find which
+                documents match; `amount` then counts documents. `count` returns no results, only `count`:
+                how many results and documents the page covered, grouped by `delimiter` when it is set. A
+                count can take several pages on a large index: `total_results` and `total_documents` count
+                every page so far, and are final once `has_next` is false. One of ``"matches"``,
+                ``"documents"``, ``"count"``.
+            prefix: Search only the documents whose keys start with this prefix, compared byte for byte.
+                At most 1,024 bytes.
+            delimiter: With `output` `count`, count each matching document in the group named by its key
+                through the first delimiter after `prefix`, or by its whole key when no delimiter follows,
+                as `common_prefixes` fold keys in a document listing. A page then holds at most `amount`
+                groups. Valid only with `count`.
             amount: Default: 50.
             page: The ``pagination.next_page_id`` of the previous page; the first page without it.
 
@@ -5904,6 +6091,12 @@ class _AsyncIndexClient:
             fields["lines_before"] = lines_before
         if lines_after is not None:
             fields["lines_after"] = lines_after
+        if output is not None:
+            fields["output"] = QueryRequestOutput(output)
+        if prefix is not None:
+            fields["prefix"] = prefix
+        if delimiter is not None:
+            fields["delimiter"] = delimiter
         kwargs["body"] = QueryRequest(**fields)
 
         if page is not None:
