@@ -86,7 +86,8 @@ class DocumentInput(TypedDict, total=False):
 
     ``content`` is text, or UTF-8 encoded bytes. ``if_match`` stores the
     document only over that revision; ``if_none_match`` only when the key is
-    new.
+    new. ``records`` says whether the document's lines are read as JSON records,
+    in place of the index's own setting: ``"auto"``, ``"on"`` or ``"off"``.
     """
 
     key: Required[str]
@@ -94,6 +95,7 @@ class DocumentInput(TypedDict, total=False):
     metadata: Mapping[str, MetadataValue]
     if_match: str
     if_none_match: bool
+    records: Literal["auto", "on", "off"]
 
 
 @dataclass(frozen=True)
@@ -210,6 +212,8 @@ def _encode(document: DocumentInput) -> tuple[str, bytes, int]:
         record["if_match"] = document["if_match"]
     if document.get("if_none_match"):
         record["if_none_match"] = "*"
+    if (records := document.get("records")) is not None:
+        record["records"] = records
     return key, json.dumps(record, ensure_ascii=False).encode("utf-8") + b"\n", length
 
 
@@ -432,6 +436,7 @@ def _count_options(
     whole_word: bool | None,
     multiline: bool | None,
     filter: str | None,
+    record_filter: str | None,
     prefix: str | None,
     delimiter: str | None,
     amount: int | None,
@@ -443,6 +448,7 @@ def _count_options(
         "whole_word": whole_word,
         "multiline": multiline,
         "filter": filter,
+        "record_filter": record_filter,
         "output": "count",
         "prefix": prefix,
         "delimiter": delimiter,
@@ -514,6 +520,7 @@ class Search(resources.Search):
         whole_word: bool | None = None,
         multiline: bool | None = None,
         filter: str | None = None,
+        record_filter: str | None = None,
         prefix: str | None = None,
         delimiter: str | None = None,
         amount: int | None = None,
@@ -533,7 +540,16 @@ class Search(resources.Search):
         To find which documents match, use ``query`` with ``output="documents"``.
         """
         options = _count_options(
-            pattern, mode, case_sensitive, whole_word, multiline, filter, prefix, delimiter, amount
+            pattern,
+            mode,
+            case_sensitive,
+            whole_word,
+            multiline,
+            filter,
+            record_filter,
+            prefix,
+            delimiter,
+            amount,
         )
         return _count(self.query_page, (organization, index), options)
 
@@ -550,13 +566,23 @@ class AsyncSearch(resources.AsyncSearch):
         whole_word: bool | None = None,
         multiline: bool | None = None,
         filter: str | None = None,
+        record_filter: str | None = None,
         prefix: str | None = None,
         delimiter: str | None = None,
         amount: int | None = None,
     ) -> QueryCount:
         """Count what a search matches, without returning the matches; see ``Search.count``."""
         options = _count_options(
-            pattern, mode, case_sensitive, whole_word, multiline, filter, prefix, delimiter, amount
+            pattern,
+            mode,
+            case_sensitive,
+            whole_word,
+            multiline,
+            filter,
+            record_filter,
+            prefix,
+            delimiter,
+            amount,
         )
         return await _async_count(self.query_page, (organization, index), options)
 

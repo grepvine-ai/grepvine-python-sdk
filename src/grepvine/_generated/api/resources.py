@@ -64,8 +64,10 @@ from ..models.query_request import QueryRequest
 from ..models.query_request_mode import QueryRequestMode
 from ..models.query_request_output import QueryRequestOutput
 from ..models.query_result import QueryResult
+from ..models.records import Records
 from ..models.register_request import RegisterRequest
 from ..models.search_from import SearchFrom
+from ..models.select import Select
 from ..models.tagged_boolean_metadata_value import TaggedBooleanMetadataValue
 from ..models.tagged_integer_metadata_value import TaggedIntegerMetadataValue
 from ..models.tagged_number_metadata_value import TaggedNumberMetadataValue
@@ -1086,6 +1088,7 @@ class Indexes:
         name: str,
         description: str | None = None,
         tags: IndexTags | Mapping[str, str] | None = None,
+        records: Literal["auto", "on", "off"] | None = None,
     ) -> IndexCreation:
         """Create an index
 
@@ -1106,6 +1109,22 @@ class Indexes:
             tags: Key/value labels on the index, for example the commit it was synced from. At most 64
                 tags. A key is 1 to 128 characters without whitespace or control characters; a value is at
                 most 1,024 characters without control characters. Empty when none was set.
+            records: Whether a document's lines are read as records, which a search can select by their
+                fields with
+                `record_filter`. A record is a line that is one JSON object, with no number beyond the range
+                of a 64-bit float. `auto` reads the records of
+                a document named `.jsonl` or `.ndjson`, or of one where at least half of the first 200 non-
+                blank
+                lines that end within 64 KiB of where its search starts are records, and no line of any
+                other document, so prose or code that quotes a JSON line is
+                not read. `on` reads every line that is a record, whatever the rest of the document holds.
+                `off`
+                reads none: a search with `record_filter` never returns a line of the document, and
+                storing it does not pay for reading its fields. Either way the document is stored unchanged
+                and a
+                text search reads every line. It is applied when the document is stored; changing an index's
+                `records` does not change the documents already in it.
+                 One of ``"auto"``, ``"on"``, ``"off"``.
 
         Returns:
             IndexCreation: the answer as ``result``, and ``wait()`` to wait until the work is done.
@@ -1122,6 +1141,8 @@ class Indexes:
             fields["description"] = description
         if tags is not None:
             fields["tags"] = _model(IndexTags, tags)
+        if records is not None:
+            fields["records"] = Records(records)
         kwargs["body"] = CreateIndexRequest(**fields)
 
         response = create_index.sync_detailed(**kwargs)
@@ -1177,11 +1198,12 @@ class Indexes:
         *,
         description: str | None = None,
         tags: IndexTagChanges | Mapping[str, None | str] | None = None,
+        records: Literal["auto", "on", "off"] | None = None,
     ) -> Index:
         """Update an index
 
-        Changes the index's description or tags. A field absent from the request is left as it is. The
-        name is immutable.
+        Changes the index's description, tags or `records`. A field absent from the request is left as
+        it is. The name is immutable.
 
         Args:
             organization: A name: of an account, an organization or an agent. Accounts and organizations
@@ -1195,6 +1217,22 @@ class Indexes:
                 render it without raw HTML.
             tags: Tags to set, by key, and tags to remove, given as null. A key absent from the map is
                 unchanged.
+            records: Whether a document's lines are read as records, which a search can select by their
+                fields with
+                `record_filter`. A record is a line that is one JSON object, with no number beyond the range
+                of a 64-bit float. `auto` reads the records of
+                a document named `.jsonl` or `.ndjson`, or of one where at least half of the first 200 non-
+                blank
+                lines that end within 64 KiB of where its search starts are records, and no line of any
+                other document, so prose or code that quotes a JSON line is
+                not read. `on` reads every line that is a record, whatever the rest of the document holds.
+                `off`
+                reads none: a search with `record_filter` never returns a line of the document, and
+                storing it does not pay for reading its fields. Either way the document is stored unchanged
+                and a
+                text search reads every line. It is applied when the document is stored; changing an index's
+                `records` does not change the documents already in it.
+                 One of ``"auto"``, ``"on"``, ``"off"``.
 
         Returns:
             Index
@@ -1211,6 +1249,8 @@ class Indexes:
             fields["description"] = description
         if tags is not None:
             fields["tags"] = _model(IndexTagChanges, tags)
+        if records is not None:
+            fields["records"] = Records(records)
         kwargs["body"] = UpdateIndexRequest(**fields)
 
         response = update_index.sync_detailed(**kwargs)
@@ -1339,6 +1379,7 @@ class Documents:
         ]
         | None = None,
         search_from: Literal["start", "frontmatter"] | None = None,
+        records: Literal["auto", "on", "off"] | None = None,
         idempotency_key: str | None = None,
         if_match: str | None = None,
         if_none_match: Literal["*"] | None = None,
@@ -1373,6 +1414,22 @@ class Documents:
                 results
                 report its own line numbers; the lines before the start never match. Optional.
                  One of ``"start"``, ``"frontmatter"``.
+            records: Whether a document's lines are read as records, which a search can select by their
+                fields with
+                `record_filter`. A record is a line that is one JSON object, with no number beyond the range
+                of a 64-bit float. `auto` reads the records of
+                a document named `.jsonl` or `.ndjson`, or of one where at least half of the first 200 non-
+                blank
+                lines that end within 64 KiB of where its search starts are records, and no line of any
+                other document, so prose or code that quotes a JSON line is
+                not read. `on` reads every line that is a record, whatever the rest of the document holds.
+                `off`
+                reads none: a search with `record_filter` never returns a line of the document, and
+                storing it does not pay for reading its fields. Either way the document is stored unchanged
+                and a
+                text search reads every line. It is applied when the document is stored; changing an index's
+                `records` does not change the documents already in it.
+                 One of ``"auto"``, ``"on"``, ``"off"``.
             idempotency_key:
             if_match:
             if_none_match: One of ``"*"``.
@@ -1400,6 +1457,8 @@ class Documents:
             fields["metadata"] = _model(Metadata, metadata)
         if search_from is not None:
             fields["search_from"] = SearchFrom(search_from)
+        if records is not None:
+            fields["records"] = Records(records)
         kwargs["body"] = PutDocumentForm(**fields)
 
         response = put_document.sync_detailed(**kwargs)
@@ -1615,6 +1674,8 @@ class Search:
         whole_word: bool | None = None,
         multiline: bool | None = None,
         filter: str | None = None,
+        record_filter: str | None = None,
+        select: Select | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
         output: Literal["matches", "documents"] | None = None,
@@ -1628,9 +1689,13 @@ class Search:
         returns each match with the lines it covers, sorted by key, then line, then offset. A metadata
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
-        or `invalid_filter`. Set `output` to `documents` to list only the matching documents, or to
-        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
-        keys under `prefix`.
+        or `invalid_filter`. With `record_filter` the search is over records, the lines that hold one
+        JSON object each, and selects them by their fields; one that doesn't parse is rejected with 400
+        and code `invalid_record_filter`, and one with `multiline` with `invalid_query`. `select` says
+        which parts of each result to return, with any kind of search and without changing which results
+        there are; one that isn't valid is rejected with 400 and code `invalid_select`. Set `output` to
+        `documents` to list only the matching documents, or to `count` to count results and documents,
+        grouped by key with `delimiter`; narrow any search to keys under `prefix`.
 
         Args:
             organization: A name: of an account, an organization or an agent. Accounts and organizations
@@ -1657,6 +1722,19 @@ class Search:
             filter: Search only the documents whose metadata matches this expression, such as `path
                 STARTSWITH 'src/' AND size < 1048576`. At most 8,192 characters. Omit it to search every
                 document.
+            record_filter: Match only lines that are records and whose fields match this expression,
+                such as `level = 'error' AND status >= 500`. A record is a line that holds one JSON object,
+                as each line of a JSONL document does; its fields are the object's values by path, such as
+                `user.email`, and a field of an array matches when any element does. The expression uses the
+                syntax of `filter`, with a field name in double quotes when it is not a plain name, as in
+                `"@timestamp"`. `filter` chooses the documents to search and `record_filter` the lines
+                within them. A document stored with `records` `off`, the default of an index, has no
+                records. An empty expression is the same as none. At most 8,192 bytes. It cannot be combined
+                with `multiline`.
+            select: Which parts of each result to return. Without it a result has its text. With it a
+                result has only the parts named here, besides its key, revision, position, matches and
+                context lines, which are always returned. It never changes which results a search finds, so
+                `count` is the same with it.
             lines_before: How many lines before each result to return with it, from the same document.
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
@@ -1700,6 +1778,10 @@ class Search:
             fields["multiline"] = multiline
         if filter is not None:
             fields["filter_"] = filter
+        if record_filter is not None:
+            fields["record_filter"] = record_filter
+        if select is not None:
+            fields["select"] = select
         if lines_before is not None:
             fields["lines_before"] = lines_before
         if lines_after is not None:
@@ -1725,6 +1807,8 @@ class Search:
         whole_word: bool | None = None,
         multiline: bool | None = None,
         filter: str | None = None,
+        record_filter: str | None = None,
+        select: Select | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
         output: Literal["matches", "documents", "count"] | None = None,
@@ -1739,10 +1823,14 @@ class Search:
         returns each match with the lines it covers, sorted by key, then line, then offset. A metadata
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
-        or `invalid_filter`. Continue with `page` while `has_next` is true: a page can be empty while
-        more results follow. Set `output` to `documents` to list only the matching documents, or to
-        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
-        keys under `prefix`.
+        or `invalid_filter`. With `record_filter` the search is over records, the lines that hold one
+        JSON object each, and selects them by their fields; one that doesn't parse is rejected with 400
+        and code `invalid_record_filter`, and one with `multiline` with `invalid_query`. `select` says
+        which parts of each result to return, with any kind of search and without changing which results
+        there are; one that isn't valid is rejected with 400 and code `invalid_select`. Continue with
+        `page` while `has_next` is true: a page can be empty while more results follow. Set `output` to
+        `documents` to list only the matching documents, or to `count` to count results and documents,
+        grouped by key with `delimiter`; narrow any search to keys under `prefix`.
 
         Args:
             organization: A name: of an account, an organization or an agent. Accounts and organizations
@@ -1769,6 +1857,19 @@ class Search:
             filter: Search only the documents whose metadata matches this expression, such as `path
                 STARTSWITH 'src/' AND size < 1048576`. At most 8,192 characters. Omit it to search every
                 document.
+            record_filter: Match only lines that are records and whose fields match this expression,
+                such as `level = 'error' AND status >= 500`. A record is a line that holds one JSON object,
+                as each line of a JSONL document does; its fields are the object's values by path, such as
+                `user.email`, and a field of an array matches when any element does. The expression uses the
+                syntax of `filter`, with a field name in double quotes when it is not a plain name, as in
+                `"@timestamp"`. `filter` chooses the documents to search and `record_filter` the lines
+                within them. A document stored with `records` `off`, the default of an index, has no
+                records. An empty expression is the same as none. At most 8,192 bytes. It cannot be combined
+                with `multiline`.
+            select: Which parts of each result to return. Without it a result has its text. With it a
+                result has only the parts named here, besides its key, revision, position, matches and
+                context lines, which are always returned. It never changes which results a search finds, so
+                `count` is the same with it.
             lines_before: How many lines before each result to return with it, from the same document.
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
@@ -1813,6 +1914,10 @@ class Search:
             fields["multiline"] = multiline
         if filter is not None:
             fields["filter_"] = filter
+        if record_filter is not None:
+            fields["record_filter"] = record_filter
+        if select is not None:
+            fields["select"] = select
         if lines_before is not None:
             fields["lines_before"] = lines_before
         if lines_after is not None:
@@ -2809,6 +2914,8 @@ class _IndexClient:
         whole_word: bool | None = None,
         multiline: bool | None = None,
         filter: str | None = None,
+        record_filter: str | None = None,
+        select: Select | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
         output: Literal["matches", "documents"] | None = None,
@@ -2822,9 +2929,13 @@ class _IndexClient:
         returns each match with the lines it covers, sorted by key, then line, then offset. A metadata
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
-        or `invalid_filter`. Set `output` to `documents` to list only the matching documents, or to
-        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
-        keys under `prefix`.
+        or `invalid_filter`. With `record_filter` the search is over records, the lines that hold one
+        JSON object each, and selects them by their fields; one that doesn't parse is rejected with 400
+        and code `invalid_record_filter`, and one with `multiline` with `invalid_query`. `select` says
+        which parts of each result to return, with any kind of search and without changing which results
+        there are; one that isn't valid is rejected with 400 and code `invalid_select`. Set `output` to
+        `documents` to list only the matching documents, or to `count` to count results and documents,
+        grouped by key with `delimiter`; narrow any search to keys under `prefix`.
 
         Args:
             pattern: What to search for: an RE2 regular expression, or literal text when `mode` is
@@ -2844,6 +2955,19 @@ class _IndexClient:
             filter: Search only the documents whose metadata matches this expression, such as `path
                 STARTSWITH 'src/' AND size < 1048576`. At most 8,192 characters. Omit it to search every
                 document.
+            record_filter: Match only lines that are records and whose fields match this expression,
+                such as `level = 'error' AND status >= 500`. A record is a line that holds one JSON object,
+                as each line of a JSONL document does; its fields are the object's values by path, such as
+                `user.email`, and a field of an array matches when any element does. The expression uses the
+                syntax of `filter`, with a field name in double quotes when it is not a plain name, as in
+                `"@timestamp"`. `filter` chooses the documents to search and `record_filter` the lines
+                within them. A document stored with `records` `off`, the default of an index, has no
+                records. An empty expression is the same as none. At most 8,192 bytes. It cannot be combined
+                with `multiline`.
+            select: Which parts of each result to return. Without it a result has its text. With it a
+                result has only the parts named here, besides its key, revision, position, matches and
+                context lines, which are always returned. It never changes which results a search finds, so
+                `count` is the same with it.
             lines_before: How many lines before each result to return with it, from the same document.
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
@@ -2887,6 +3011,10 @@ class _IndexClient:
             fields["multiline"] = multiline
         if filter is not None:
             fields["filter_"] = filter
+        if record_filter is not None:
+            fields["record_filter"] = record_filter
+        if select is not None:
+            fields["select"] = select
         if lines_before is not None:
             fields["lines_before"] = lines_before
         if lines_after is not None:
@@ -2910,6 +3038,8 @@ class _IndexClient:
         whole_word: bool | None = None,
         multiline: bool | None = None,
         filter: str | None = None,
+        record_filter: str | None = None,
+        select: Select | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
         output: Literal["matches", "documents", "count"] | None = None,
@@ -2924,10 +3054,14 @@ class _IndexClient:
         returns each match with the lines it covers, sorted by key, then line, then offset. A metadata
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
-        or `invalid_filter`. Continue with `page` while `has_next` is true: a page can be empty while
-        more results follow. Set `output` to `documents` to list only the matching documents, or to
-        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
-        keys under `prefix`.
+        or `invalid_filter`. With `record_filter` the search is over records, the lines that hold one
+        JSON object each, and selects them by their fields; one that doesn't parse is rejected with 400
+        and code `invalid_record_filter`, and one with `multiline` with `invalid_query`. `select` says
+        which parts of each result to return, with any kind of search and without changing which results
+        there are; one that isn't valid is rejected with 400 and code `invalid_select`. Continue with
+        `page` while `has_next` is true: a page can be empty while more results follow. Set `output` to
+        `documents` to list only the matching documents, or to `count` to count results and documents,
+        grouped by key with `delimiter`; narrow any search to keys under `prefix`.
 
         Args:
             pattern: What to search for: an RE2 regular expression, or literal text when `mode` is
@@ -2947,6 +3081,19 @@ class _IndexClient:
             filter: Search only the documents whose metadata matches this expression, such as `path
                 STARTSWITH 'src/' AND size < 1048576`. At most 8,192 characters. Omit it to search every
                 document.
+            record_filter: Match only lines that are records and whose fields match this expression,
+                such as `level = 'error' AND status >= 500`. A record is a line that holds one JSON object,
+                as each line of a JSONL document does; its fields are the object's values by path, such as
+                `user.email`, and a field of an array matches when any element does. The expression uses the
+                syntax of `filter`, with a field name in double quotes when it is not a plain name, as in
+                `"@timestamp"`. `filter` chooses the documents to search and `record_filter` the lines
+                within them. A document stored with `records` `off`, the default of an index, has no
+                records. An empty expression is the same as none. At most 8,192 bytes. It cannot be combined
+                with `multiline`.
+            select: Which parts of each result to return. Without it a result has its text. With it a
+                result has only the parts named here, besides its key, revision, position, matches and
+                context lines, which are always returned. It never changes which results a search finds, so
+                `count` is the same with it.
             lines_before: How many lines before each result to return with it, from the same document.
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
@@ -2991,6 +3138,10 @@ class _IndexClient:
             fields["multiline"] = multiline
         if filter is not None:
             fields["filter_"] = filter
+        if record_filter is not None:
+            fields["record_filter"] = record_filter
+        if select is not None:
+            fields["select"] = select
         if lines_before is not None:
             fields["lines_before"] = lines_before
         if lines_after is not None:
@@ -3103,6 +3254,7 @@ class _IndexClient:
         ]
         | None = None,
         search_from: Literal["start", "frontmatter"] | None = None,
+        records: Literal["auto", "on", "off"] | None = None,
         idempotency_key: str | None = None,
         if_match: str | None = None,
         if_none_match: Literal["*"] | None = None,
@@ -3130,6 +3282,22 @@ class _IndexClient:
                 results
                 report its own line numbers; the lines before the start never match. Optional.
                  One of ``"start"``, ``"frontmatter"``.
+            records: Whether a document's lines are read as records, which a search can select by their
+                fields with
+                `record_filter`. A record is a line that is one JSON object, with no number beyond the range
+                of a 64-bit float. `auto` reads the records of
+                a document named `.jsonl` or `.ndjson`, or of one where at least half of the first 200 non-
+                blank
+                lines that end within 64 KiB of where its search starts are records, and no line of any
+                other document, so prose or code that quotes a JSON line is
+                not read. `on` reads every line that is a record, whatever the rest of the document holds.
+                `off`
+                reads none: a search with `record_filter` never returns a line of the document, and
+                storing it does not pay for reading its fields. Either way the document is stored unchanged
+                and a
+                text search reads every line. It is applied when the document is stored; changing an index's
+                `records` does not change the documents already in it.
+                 One of ``"auto"``, ``"on"``, ``"off"``.
             idempotency_key:
             if_match:
             if_none_match: One of ``"*"``.
@@ -3157,6 +3325,8 @@ class _IndexClient:
             fields["metadata"] = _model(Metadata, metadata)
         if search_from is not None:
             fields["search_from"] = SearchFrom(search_from)
+        if records is not None:
+            fields["records"] = Records(records)
         kwargs["body"] = PutDocumentForm(**fields)
 
         response = put_document.sync_detailed(**kwargs)
@@ -3290,6 +3460,7 @@ class _IndexClient:
         *,
         description: str | None = None,
         tags: IndexTags | Mapping[str, str] | None = None,
+        records: Literal["auto", "on", "off"] | None = None,
     ) -> IndexCreation:
         """Create an index
 
@@ -3303,6 +3474,22 @@ class _IndexClient:
             tags: Key/value labels on the index, for example the commit it was synced from. At most 64
                 tags. A key is 1 to 128 characters without whitespace or control characters; a value is at
                 most 1,024 characters without control characters. Empty when none was set.
+            records: Whether a document's lines are read as records, which a search can select by their
+                fields with
+                `record_filter`. A record is a line that is one JSON object, with no number beyond the range
+                of a 64-bit float. `auto` reads the records of
+                a document named `.jsonl` or `.ndjson`, or of one where at least half of the first 200 non-
+                blank
+                lines that end within 64 KiB of where its search starts are records, and no line of any
+                other document, so prose or code that quotes a JSON line is
+                not read. `on` reads every line that is a record, whatever the rest of the document holds.
+                `off`
+                reads none: a search with `record_filter` never returns a line of the document, and
+                storing it does not pay for reading its fields. Either way the document is stored unchanged
+                and a
+                text search reads every line. It is applied when the document is stored; changing an index's
+                `records` does not change the documents already in it.
+                 One of ``"auto"``, ``"on"``, ``"off"``.
 
         Returns:
             IndexCreation: the answer as ``result``, and ``wait()`` to wait until the work is done.
@@ -3319,6 +3506,8 @@ class _IndexClient:
             fields["description"] = description
         if tags is not None:
             fields["tags"] = _model(IndexTags, tags)
+        if records is not None:
+            fields["records"] = Records(records)
         kwargs["body"] = CreateIndexRequest(**fields)
 
         response = create_index.sync_detailed(**kwargs)
@@ -3361,17 +3550,34 @@ class _IndexClient:
         *,
         description: str | None = None,
         tags: IndexTagChanges | Mapping[str, None | str] | None = None,
+        records: Literal["auto", "on", "off"] | None = None,
     ) -> Index:
         """Update an index
 
-        Changes the index's description or tags. A field absent from the request is left as it is. The
-        name is immutable.
+        Changes the index's description, tags or `records`. A field absent from the request is left as
+        it is. The name is immutable.
 
         Args:
             description: What the index holds, in Markdown. Empty when no description was set. Clients
                 render it without raw HTML.
             tags: Tags to set, by key, and tags to remove, given as null. A key absent from the map is
                 unchanged.
+            records: Whether a document's lines are read as records, which a search can select by their
+                fields with
+                `record_filter`. A record is a line that is one JSON object, with no number beyond the range
+                of a 64-bit float. `auto` reads the records of
+                a document named `.jsonl` or `.ndjson`, or of one where at least half of the first 200 non-
+                blank
+                lines that end within 64 KiB of where its search starts are records, and no line of any
+                other document, so prose or code that quotes a JSON line is
+                not read. `on` reads every line that is a record, whatever the rest of the document holds.
+                `off`
+                reads none: a search with `record_filter` never returns a line of the document, and
+                storing it does not pay for reading its fields. Either way the document is stored unchanged
+                and a
+                text search reads every line. It is applied when the document is stored; changing an index's
+                `records` does not change the documents already in it.
+                 One of ``"auto"``, ``"on"``, ``"off"``.
 
         Returns:
             Index
@@ -3388,6 +3594,8 @@ class _IndexClient:
             fields["description"] = description
         if tags is not None:
             fields["tags"] = _model(IndexTagChanges, tags)
+        if records is not None:
+            fields["records"] = Records(records)
         kwargs["body"] = UpdateIndexRequest(**fields)
 
         response = update_index.sync_detailed(**kwargs)
@@ -4182,6 +4390,7 @@ class AsyncIndexes:
         name: str,
         description: str | None = None,
         tags: IndexTags | Mapping[str, str] | None = None,
+        records: Literal["auto", "on", "off"] | None = None,
     ) -> AsyncIndexCreation:
         """Create an index
 
@@ -4202,6 +4411,22 @@ class AsyncIndexes:
             tags: Key/value labels on the index, for example the commit it was synced from. At most 64
                 tags. A key is 1 to 128 characters without whitespace or control characters; a value is at
                 most 1,024 characters without control characters. Empty when none was set.
+            records: Whether a document's lines are read as records, which a search can select by their
+                fields with
+                `record_filter`. A record is a line that is one JSON object, with no number beyond the range
+                of a 64-bit float. `auto` reads the records of
+                a document named `.jsonl` or `.ndjson`, or of one where at least half of the first 200 non-
+                blank
+                lines that end within 64 KiB of where its search starts are records, and no line of any
+                other document, so prose or code that quotes a JSON line is
+                not read. `on` reads every line that is a record, whatever the rest of the document holds.
+                `off`
+                reads none: a search with `record_filter` never returns a line of the document, and
+                storing it does not pay for reading its fields. Either way the document is stored unchanged
+                and a
+                text search reads every line. It is applied when the document is stored; changing an index's
+                `records` does not change the documents already in it.
+                 One of ``"auto"``, ``"on"``, ``"off"``.
 
         Returns:
             AsyncIndexCreation: the answer as ``result``, and ``wait()`` to wait until the work is done.
@@ -4218,6 +4443,8 @@ class AsyncIndexes:
             fields["description"] = description
         if tags is not None:
             fields["tags"] = _model(IndexTags, tags)
+        if records is not None:
+            fields["records"] = Records(records)
         kwargs["body"] = CreateIndexRequest(**fields)
 
         response = await create_index.asyncio_detailed(**kwargs)
@@ -4273,11 +4500,12 @@ class AsyncIndexes:
         *,
         description: str | None = None,
         tags: IndexTagChanges | Mapping[str, None | str] | None = None,
+        records: Literal["auto", "on", "off"] | None = None,
     ) -> Index:
         """Update an index
 
-        Changes the index's description or tags. A field absent from the request is left as it is. The
-        name is immutable.
+        Changes the index's description, tags or `records`. A field absent from the request is left as
+        it is. The name is immutable.
 
         Args:
             organization: A name: of an account, an organization or an agent. Accounts and organizations
@@ -4291,6 +4519,22 @@ class AsyncIndexes:
                 render it without raw HTML.
             tags: Tags to set, by key, and tags to remove, given as null. A key absent from the map is
                 unchanged.
+            records: Whether a document's lines are read as records, which a search can select by their
+                fields with
+                `record_filter`. A record is a line that is one JSON object, with no number beyond the range
+                of a 64-bit float. `auto` reads the records of
+                a document named `.jsonl` or `.ndjson`, or of one where at least half of the first 200 non-
+                blank
+                lines that end within 64 KiB of where its search starts are records, and no line of any
+                other document, so prose or code that quotes a JSON line is
+                not read. `on` reads every line that is a record, whatever the rest of the document holds.
+                `off`
+                reads none: a search with `record_filter` never returns a line of the document, and
+                storing it does not pay for reading its fields. Either way the document is stored unchanged
+                and a
+                text search reads every line. It is applied when the document is stored; changing an index's
+                `records` does not change the documents already in it.
+                 One of ``"auto"``, ``"on"``, ``"off"``.
 
         Returns:
             Index
@@ -4307,6 +4551,8 @@ class AsyncIndexes:
             fields["description"] = description
         if tags is not None:
             fields["tags"] = _model(IndexTagChanges, tags)
+        if records is not None:
+            fields["records"] = Records(records)
         kwargs["body"] = UpdateIndexRequest(**fields)
 
         response = await update_index.asyncio_detailed(**kwargs)
@@ -4435,6 +4681,7 @@ class AsyncDocuments:
         ]
         | None = None,
         search_from: Literal["start", "frontmatter"] | None = None,
+        records: Literal["auto", "on", "off"] | None = None,
         idempotency_key: str | None = None,
         if_match: str | None = None,
         if_none_match: Literal["*"] | None = None,
@@ -4469,6 +4716,22 @@ class AsyncDocuments:
                 results
                 report its own line numbers; the lines before the start never match. Optional.
                  One of ``"start"``, ``"frontmatter"``.
+            records: Whether a document's lines are read as records, which a search can select by their
+                fields with
+                `record_filter`. A record is a line that is one JSON object, with no number beyond the range
+                of a 64-bit float. `auto` reads the records of
+                a document named `.jsonl` or `.ndjson`, or of one where at least half of the first 200 non-
+                blank
+                lines that end within 64 KiB of where its search starts are records, and no line of any
+                other document, so prose or code that quotes a JSON line is
+                not read. `on` reads every line that is a record, whatever the rest of the document holds.
+                `off`
+                reads none: a search with `record_filter` never returns a line of the document, and
+                storing it does not pay for reading its fields. Either way the document is stored unchanged
+                and a
+                text search reads every line. It is applied when the document is stored; changing an index's
+                `records` does not change the documents already in it.
+                 One of ``"auto"``, ``"on"``, ``"off"``.
             idempotency_key:
             if_match:
             if_none_match: One of ``"*"``.
@@ -4496,6 +4759,8 @@ class AsyncDocuments:
             fields["metadata"] = _model(Metadata, metadata)
         if search_from is not None:
             fields["search_from"] = SearchFrom(search_from)
+        if records is not None:
+            fields["records"] = Records(records)
         kwargs["body"] = PutDocumentForm(**fields)
 
         response = await put_document.asyncio_detailed(**kwargs)
@@ -4711,6 +4976,8 @@ class AsyncSearch:
         whole_word: bool | None = None,
         multiline: bool | None = None,
         filter: str | None = None,
+        record_filter: str | None = None,
+        select: Select | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
         output: Literal["matches", "documents"] | None = None,
@@ -4724,9 +4991,13 @@ class AsyncSearch:
         returns each match with the lines it covers, sorted by key, then line, then offset. A metadata
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
-        or `invalid_filter`. Set `output` to `documents` to list only the matching documents, or to
-        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
-        keys under `prefix`.
+        or `invalid_filter`. With `record_filter` the search is over records, the lines that hold one
+        JSON object each, and selects them by their fields; one that doesn't parse is rejected with 400
+        and code `invalid_record_filter`, and one with `multiline` with `invalid_query`. `select` says
+        which parts of each result to return, with any kind of search and without changing which results
+        there are; one that isn't valid is rejected with 400 and code `invalid_select`. Set `output` to
+        `documents` to list only the matching documents, or to `count` to count results and documents,
+        grouped by key with `delimiter`; narrow any search to keys under `prefix`.
 
         Args:
             organization: A name: of an account, an organization or an agent. Accounts and organizations
@@ -4753,6 +5024,19 @@ class AsyncSearch:
             filter: Search only the documents whose metadata matches this expression, such as `path
                 STARTSWITH 'src/' AND size < 1048576`. At most 8,192 characters. Omit it to search every
                 document.
+            record_filter: Match only lines that are records and whose fields match this expression,
+                such as `level = 'error' AND status >= 500`. A record is a line that holds one JSON object,
+                as each line of a JSONL document does; its fields are the object's values by path, such as
+                `user.email`, and a field of an array matches when any element does. The expression uses the
+                syntax of `filter`, with a field name in double quotes when it is not a plain name, as in
+                `"@timestamp"`. `filter` chooses the documents to search and `record_filter` the lines
+                within them. A document stored with `records` `off`, the default of an index, has no
+                records. An empty expression is the same as none. At most 8,192 bytes. It cannot be combined
+                with `multiline`.
+            select: Which parts of each result to return. Without it a result has its text. With it a
+                result has only the parts named here, besides its key, revision, position, matches and
+                context lines, which are always returned. It never changes which results a search finds, so
+                `count` is the same with it.
             lines_before: How many lines before each result to return with it, from the same document.
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
@@ -4796,6 +5080,10 @@ class AsyncSearch:
             fields["multiline"] = multiline
         if filter is not None:
             fields["filter_"] = filter
+        if record_filter is not None:
+            fields["record_filter"] = record_filter
+        if select is not None:
+            fields["select"] = select
         if lines_before is not None:
             fields["lines_before"] = lines_before
         if lines_after is not None:
@@ -4821,6 +5109,8 @@ class AsyncSearch:
         whole_word: bool | None = None,
         multiline: bool | None = None,
         filter: str | None = None,
+        record_filter: str | None = None,
+        select: Select | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
         output: Literal["matches", "documents", "count"] | None = None,
@@ -4835,10 +5125,14 @@ class AsyncSearch:
         returns each match with the lines it covers, sorted by key, then line, then offset. A metadata
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
-        or `invalid_filter`. Continue with `page` while `has_next` is true: a page can be empty while
-        more results follow. Set `output` to `documents` to list only the matching documents, or to
-        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
-        keys under `prefix`.
+        or `invalid_filter`. With `record_filter` the search is over records, the lines that hold one
+        JSON object each, and selects them by their fields; one that doesn't parse is rejected with 400
+        and code `invalid_record_filter`, and one with `multiline` with `invalid_query`. `select` says
+        which parts of each result to return, with any kind of search and without changing which results
+        there are; one that isn't valid is rejected with 400 and code `invalid_select`. Continue with
+        `page` while `has_next` is true: a page can be empty while more results follow. Set `output` to
+        `documents` to list only the matching documents, or to `count` to count results and documents,
+        grouped by key with `delimiter`; narrow any search to keys under `prefix`.
 
         Args:
             organization: A name: of an account, an organization or an agent. Accounts and organizations
@@ -4865,6 +5159,19 @@ class AsyncSearch:
             filter: Search only the documents whose metadata matches this expression, such as `path
                 STARTSWITH 'src/' AND size < 1048576`. At most 8,192 characters. Omit it to search every
                 document.
+            record_filter: Match only lines that are records and whose fields match this expression,
+                such as `level = 'error' AND status >= 500`. A record is a line that holds one JSON object,
+                as each line of a JSONL document does; its fields are the object's values by path, such as
+                `user.email`, and a field of an array matches when any element does. The expression uses the
+                syntax of `filter`, with a field name in double quotes when it is not a plain name, as in
+                `"@timestamp"`. `filter` chooses the documents to search and `record_filter` the lines
+                within them. A document stored with `records` `off`, the default of an index, has no
+                records. An empty expression is the same as none. At most 8,192 bytes. It cannot be combined
+                with `multiline`.
+            select: Which parts of each result to return. Without it a result has its text. With it a
+                result has only the parts named here, besides its key, revision, position, matches and
+                context lines, which are always returned. It never changes which results a search finds, so
+                `count` is the same with it.
             lines_before: How many lines before each result to return with it, from the same document.
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
@@ -4909,6 +5216,10 @@ class AsyncSearch:
             fields["multiline"] = multiline
         if filter is not None:
             fields["filter_"] = filter
+        if record_filter is not None:
+            fields["record_filter"] = record_filter
+        if select is not None:
+            fields["select"] = select
         if lines_before is not None:
             fields["lines_before"] = lines_before
         if lines_after is not None:
@@ -5905,6 +6216,8 @@ class _AsyncIndexClient:
         whole_word: bool | None = None,
         multiline: bool | None = None,
         filter: str | None = None,
+        record_filter: str | None = None,
+        select: Select | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
         output: Literal["matches", "documents"] | None = None,
@@ -5918,9 +6231,13 @@ class _AsyncIndexClient:
         returns each match with the lines it covers, sorted by key, then line, then offset. A metadata
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
-        or `invalid_filter`. Set `output` to `documents` to list only the matching documents, or to
-        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
-        keys under `prefix`.
+        or `invalid_filter`. With `record_filter` the search is over records, the lines that hold one
+        JSON object each, and selects them by their fields; one that doesn't parse is rejected with 400
+        and code `invalid_record_filter`, and one with `multiline` with `invalid_query`. `select` says
+        which parts of each result to return, with any kind of search and without changing which results
+        there are; one that isn't valid is rejected with 400 and code `invalid_select`. Set `output` to
+        `documents` to list only the matching documents, or to `count` to count results and documents,
+        grouped by key with `delimiter`; narrow any search to keys under `prefix`.
 
         Args:
             pattern: What to search for: an RE2 regular expression, or literal text when `mode` is
@@ -5940,6 +6257,19 @@ class _AsyncIndexClient:
             filter: Search only the documents whose metadata matches this expression, such as `path
                 STARTSWITH 'src/' AND size < 1048576`. At most 8,192 characters. Omit it to search every
                 document.
+            record_filter: Match only lines that are records and whose fields match this expression,
+                such as `level = 'error' AND status >= 500`. A record is a line that holds one JSON object,
+                as each line of a JSONL document does; its fields are the object's values by path, such as
+                `user.email`, and a field of an array matches when any element does. The expression uses the
+                syntax of `filter`, with a field name in double quotes when it is not a plain name, as in
+                `"@timestamp"`. `filter` chooses the documents to search and `record_filter` the lines
+                within them. A document stored with `records` `off`, the default of an index, has no
+                records. An empty expression is the same as none. At most 8,192 bytes. It cannot be combined
+                with `multiline`.
+            select: Which parts of each result to return. Without it a result has its text. With it a
+                result has only the parts named here, besides its key, revision, position, matches and
+                context lines, which are always returned. It never changes which results a search finds, so
+                `count` is the same with it.
             lines_before: How many lines before each result to return with it, from the same document.
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
@@ -5983,6 +6313,10 @@ class _AsyncIndexClient:
             fields["multiline"] = multiline
         if filter is not None:
             fields["filter_"] = filter
+        if record_filter is not None:
+            fields["record_filter"] = record_filter
+        if select is not None:
+            fields["select"] = select
         if lines_before is not None:
             fields["lines_before"] = lines_before
         if lines_after is not None:
@@ -6006,6 +6340,8 @@ class _AsyncIndexClient:
         whole_word: bool | None = None,
         multiline: bool | None = None,
         filter: str | None = None,
+        record_filter: str | None = None,
+        select: Select | None = None,
         lines_before: int | None = None,
         lines_after: int | None = None,
         output: Literal["matches", "documents", "count"] | None = None,
@@ -6020,10 +6356,14 @@ class _AsyncIndexClient:
         returns each match with the lines it covers, sorted by key, then line, then offset. A metadata
         filter restricts the search to matching documents, and context lines can be returned around each
         result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern`
-        or `invalid_filter`. Continue with `page` while `has_next` is true: a page can be empty while
-        more results follow. Set `output` to `documents` to list only the matching documents, or to
-        `count` to count results and documents, grouped by key with `delimiter`; narrow any search to
-        keys under `prefix`.
+        or `invalid_filter`. With `record_filter` the search is over records, the lines that hold one
+        JSON object each, and selects them by their fields; one that doesn't parse is rejected with 400
+        and code `invalid_record_filter`, and one with `multiline` with `invalid_query`. `select` says
+        which parts of each result to return, with any kind of search and without changing which results
+        there are; one that isn't valid is rejected with 400 and code `invalid_select`. Continue with
+        `page` while `has_next` is true: a page can be empty while more results follow. Set `output` to
+        `documents` to list only the matching documents, or to `count` to count results and documents,
+        grouped by key with `delimiter`; narrow any search to keys under `prefix`.
 
         Args:
             pattern: What to search for: an RE2 regular expression, or literal text when `mode` is
@@ -6043,6 +6383,19 @@ class _AsyncIndexClient:
             filter: Search only the documents whose metadata matches this expression, such as `path
                 STARTSWITH 'src/' AND size < 1048576`. At most 8,192 characters. Omit it to search every
                 document.
+            record_filter: Match only lines that are records and whose fields match this expression,
+                such as `level = 'error' AND status >= 500`. A record is a line that holds one JSON object,
+                as each line of a JSONL document does; its fields are the object's values by path, such as
+                `user.email`, and a field of an array matches when any element does. The expression uses the
+                syntax of `filter`, with a field name in double quotes when it is not a plain name, as in
+                `"@timestamp"`. `filter` chooses the documents to search and `record_filter` the lines
+                within them. A document stored with `records` `off`, the default of an index, has no
+                records. An empty expression is the same as none. At most 8,192 bytes. It cannot be combined
+                with `multiline`.
+            select: Which parts of each result to return. Without it a result has its text. With it a
+                result has only the parts named here, besides its key, revision, position, matches and
+                context lines, which are always returned. It never changes which results a search finds, so
+                `count` is the same with it.
             lines_before: How many lines before each result to return with it, from the same document.
                 Default: 0.
             lines_after: How many lines after each result to return with it, from the same document.
@@ -6087,6 +6440,10 @@ class _AsyncIndexClient:
             fields["multiline"] = multiline
         if filter is not None:
             fields["filter_"] = filter
+        if record_filter is not None:
+            fields["record_filter"] = record_filter
+        if select is not None:
+            fields["select"] = select
         if lines_before is not None:
             fields["lines_before"] = lines_before
         if lines_after is not None:
@@ -6199,6 +6556,7 @@ class _AsyncIndexClient:
         ]
         | None = None,
         search_from: Literal["start", "frontmatter"] | None = None,
+        records: Literal["auto", "on", "off"] | None = None,
         idempotency_key: str | None = None,
         if_match: str | None = None,
         if_none_match: Literal["*"] | None = None,
@@ -6226,6 +6584,22 @@ class _AsyncIndexClient:
                 results
                 report its own line numbers; the lines before the start never match. Optional.
                  One of ``"start"``, ``"frontmatter"``.
+            records: Whether a document's lines are read as records, which a search can select by their
+                fields with
+                `record_filter`. A record is a line that is one JSON object, with no number beyond the range
+                of a 64-bit float. `auto` reads the records of
+                a document named `.jsonl` or `.ndjson`, or of one where at least half of the first 200 non-
+                blank
+                lines that end within 64 KiB of where its search starts are records, and no line of any
+                other document, so prose or code that quotes a JSON line is
+                not read. `on` reads every line that is a record, whatever the rest of the document holds.
+                `off`
+                reads none: a search with `record_filter` never returns a line of the document, and
+                storing it does not pay for reading its fields. Either way the document is stored unchanged
+                and a
+                text search reads every line. It is applied when the document is stored; changing an index's
+                `records` does not change the documents already in it.
+                 One of ``"auto"``, ``"on"``, ``"off"``.
             idempotency_key:
             if_match:
             if_none_match: One of ``"*"``.
@@ -6253,6 +6627,8 @@ class _AsyncIndexClient:
             fields["metadata"] = _model(Metadata, metadata)
         if search_from is not None:
             fields["search_from"] = SearchFrom(search_from)
+        if records is not None:
+            fields["records"] = Records(records)
         kwargs["body"] = PutDocumentForm(**fields)
 
         response = await put_document.asyncio_detailed(**kwargs)
@@ -6386,6 +6762,7 @@ class _AsyncIndexClient:
         *,
         description: str | None = None,
         tags: IndexTags | Mapping[str, str] | None = None,
+        records: Literal["auto", "on", "off"] | None = None,
     ) -> AsyncIndexCreation:
         """Create an index
 
@@ -6399,6 +6776,22 @@ class _AsyncIndexClient:
             tags: Key/value labels on the index, for example the commit it was synced from. At most 64
                 tags. A key is 1 to 128 characters without whitespace or control characters; a value is at
                 most 1,024 characters without control characters. Empty when none was set.
+            records: Whether a document's lines are read as records, which a search can select by their
+                fields with
+                `record_filter`. A record is a line that is one JSON object, with no number beyond the range
+                of a 64-bit float. `auto` reads the records of
+                a document named `.jsonl` or `.ndjson`, or of one where at least half of the first 200 non-
+                blank
+                lines that end within 64 KiB of where its search starts are records, and no line of any
+                other document, so prose or code that quotes a JSON line is
+                not read. `on` reads every line that is a record, whatever the rest of the document holds.
+                `off`
+                reads none: a search with `record_filter` never returns a line of the document, and
+                storing it does not pay for reading its fields. Either way the document is stored unchanged
+                and a
+                text search reads every line. It is applied when the document is stored; changing an index's
+                `records` does not change the documents already in it.
+                 One of ``"auto"``, ``"on"``, ``"off"``.
 
         Returns:
             AsyncIndexCreation: the answer as ``result``, and ``wait()`` to wait until the work is done.
@@ -6415,6 +6808,8 @@ class _AsyncIndexClient:
             fields["description"] = description
         if tags is not None:
             fields["tags"] = _model(IndexTags, tags)
+        if records is not None:
+            fields["records"] = Records(records)
         kwargs["body"] = CreateIndexRequest(**fields)
 
         response = await create_index.asyncio_detailed(**kwargs)
@@ -6457,17 +6852,34 @@ class _AsyncIndexClient:
         *,
         description: str | None = None,
         tags: IndexTagChanges | Mapping[str, None | str] | None = None,
+        records: Literal["auto", "on", "off"] | None = None,
     ) -> Index:
         """Update an index
 
-        Changes the index's description or tags. A field absent from the request is left as it is. The
-        name is immutable.
+        Changes the index's description, tags or `records`. A field absent from the request is left as
+        it is. The name is immutable.
 
         Args:
             description: What the index holds, in Markdown. Empty when no description was set. Clients
                 render it without raw HTML.
             tags: Tags to set, by key, and tags to remove, given as null. A key absent from the map is
                 unchanged.
+            records: Whether a document's lines are read as records, which a search can select by their
+                fields with
+                `record_filter`. A record is a line that is one JSON object, with no number beyond the range
+                of a 64-bit float. `auto` reads the records of
+                a document named `.jsonl` or `.ndjson`, or of one where at least half of the first 200 non-
+                blank
+                lines that end within 64 KiB of where its search starts are records, and no line of any
+                other document, so prose or code that quotes a JSON line is
+                not read. `on` reads every line that is a record, whatever the rest of the document holds.
+                `off`
+                reads none: a search with `record_filter` never returns a line of the document, and
+                storing it does not pay for reading its fields. Either way the document is stored unchanged
+                and a
+                text search reads every line. It is applied when the document is stored; changing an index's
+                `records` does not change the documents already in it.
+                 One of ``"auto"``, ``"on"``, ``"off"``.
 
         Returns:
             Index
@@ -6484,6 +6896,8 @@ class _AsyncIndexClient:
             fields["description"] = description
         if tags is not None:
             fields["tags"] = _model(IndexTagChanges, tags)
+        if records is not None:
+            fields["records"] = Records(records)
         kwargs["body"] = UpdateIndexRequest(**fields)
 
         response = await update_index.asyncio_detailed(**kwargs)

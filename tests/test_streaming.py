@@ -80,6 +80,19 @@ async def test_generated_chunks_are_streamed(fx: Flavor, service: Service) -> No
     assert b'name="key"' in request.content and b"logs/big.log" in request.content
 
 
+async def test_put_sends_the_records_setting(fx: Flavor, service: Service) -> None:
+    service.route = ok
+    index = fx.client.index("acme/docs")
+    await fx.run(index.put("a.log", "{}\n", records="on"))
+    await fx.run(index.put("a.log", chunks(1), records="on"))
+    await fx.run(index.put("a.log", "{}\n"))
+    in_memory, streamed, unset = (request.content for request in service.requests)
+    for body in (in_memory, streamed):
+        head, value = body.split(b'name="records"')[1].split(b"\r\n\r\n", 1)
+        assert value.startswith(b"on\r\n")
+    assert b'name="records"' not in unset
+
+
 async def test_a_given_size_is_declared(fx: Flavor, service: Service) -> None:
     service.route = ok
     await fx.run(fx.client.index("acme/docs").put("big.bin", chunks(5), size=5000))

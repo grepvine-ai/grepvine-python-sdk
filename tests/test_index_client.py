@@ -140,6 +140,17 @@ async def test_search_resource_counts_too(fx: Flavor, service: Service) -> None:
     assert "prefix" not in sent and "delimiter" not in sent
 
 
+async def test_count_takes_a_record_filter(fx: Flavor, service: Service) -> None:
+    service.reply(*(httpx.Response(200, json=counted((2, 1), [])) for _ in range(2)))
+    client = fx.client
+    await fx.run(client.index("acme/docs").count(pattern="", record_filter="status >= 500"))
+    await fx.run(client.search.count("acme", "docs", pattern="", record_filter="status >= 500"))
+    for position in range(2):
+        sent = service.json(position)
+        assert (sent["pattern"], sent["record_filter"]) == ("", "status >= 500")
+        assert sent["output"] == "count"
+
+
 async def test_count_refuses_an_answer_without_a_count(fx: Flavor, service: Service) -> None:
     service.reply(httpx.Response(200, json=page_json([])))
     with pytest.raises(grepvine.GrepvineError, match="without a count"):

@@ -9,7 +9,7 @@ import mimetypes
 import os
 import uuid
 from collections.abc import AsyncIterable, AsyncIterator, Iterable, Iterator, Mapping
-from typing import IO, Any, Literal
+from typing import IO, Any, Literal, TypeAlias
 from urllib.parse import quote
 
 from grepvine import _helpers, _retry
@@ -18,6 +18,8 @@ from grepvine._generated.client import Client as _Connection
 from grepvine._generated.models import DocumentSummary, Index, MutationResult, QueryCount
 from grepvine._generated.types import File
 from grepvine._helpers import DocumentInput, MetadataValue, Prefix
+
+Records: TypeAlias = Literal["auto", "on", "off"]
 
 __all__ = ["AsyncContent", "AsyncIndexClient", "Content", "IndexClient"]
 
@@ -52,6 +54,7 @@ def _put_arguments(
     metadata: Mapping[str, MetadataValue] | None,
     if_match: str | None,
     if_none_match: bool,
+    records: Records | None,
 ) -> dict[str, Any]:
     return {
         "key": key,
@@ -59,6 +62,7 @@ def _put_arguments(
         "metadata": _tags(metadata),
         "if_match": if_match,
         "if_none_match": "*" if if_none_match else None,
+        "records": records,
     }
 
 
@@ -135,6 +139,7 @@ class _Form:
         metadata: Mapping[str, MetadataValue] | None,
         if_match: str | None,
         if_none_match: bool,
+        records: Records | None,
         size: int | None,
     ) -> None:
         boundary = uuid.uuid4().hex
@@ -152,6 +157,11 @@ class _Form:
                 "Content-Type: application/json\r\n\r\n".encode()
                 + json.dumps(tags).encode()
                 + b"\r\n"
+            )
+        if records is not None:
+            parts.append(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="records"\r\n'
+                f"Content-Type: text/plain\r\n\r\n{records}\r\n".encode()
             )
         parts.append(
             f'--{boundary}\r\nContent-Disposition: form-data; name="content"; '
@@ -213,7 +223,9 @@ _PUT_DOC = """Store one document of up to 1 GiB, text or binary.
 
         Metadata values are ``str``, ``bool``, ``int``, ``float`` or ``datetime``.
         ``if_match`` stores the document only over that revision; ``if_none_match`` only when
-        the key is new.
+        the key is new. ``records`` says whether the document's lines are read as JSON
+        records, for searches with ``record_filter``; without it the index's own ``records``
+        setting applies.
         """
 
 
@@ -244,16 +256,23 @@ class IndexClient(_IndexClient):
         metadata: Mapping[str, MetadataValue] | None = None,
         if_match: str | None = None,
         if_none_match: bool = False,
+        records: Records | None = None,
     ) -> MutationResult:
         if isinstance(content, AsyncIterable):
             raise TypeError("content that is an async iterable needs an AsyncClient")
         if isinstance(content, os.PathLike):
             with open(content, "rb") as file:
-                return self._put(**_put_arguments(key, file, metadata, if_match, if_none_match))
+                return self._put(
+                    **_put_arguments(key, file, metadata, if_match, if_none_match, records)
+                )
         payload = _in_memory(content) or (content if _seekable(content) else None)
         if payload is not None:
-            return self._put(**_put_arguments(key, payload, metadata, if_match, if_none_match))
-        form = _Form(self._organization, self._index, key, metadata, if_match, if_none_match, size)
+            return self._put(
+                **_put_arguments(key, payload, metadata, if_match, if_none_match, records)
+            )
+        form = _Form(
+            self._organization, self._index, key, metadata, if_match, if_none_match, records, size
+        )
         response = self._client.get_httpx_client().put(
             form.path,
             content=form.body(_chunks(content)),
@@ -293,13 +312,23 @@ class IndexClient(_IndexClient):
         whole_word: bool | None = None,
         multiline: bool | None = None,
         filter: str | None = None,
+        record_filter: str | None = None,
         prefix: str | None = None,
         delimiter: str | None = None,
         amount: int | None = None,
     ) -> QueryCount:
         """Count what a search matches, without returning the matches; see ``Search.count``."""
         options = _helpers._count_options(
-            pattern, mode, case_sensitive, whole_word, multiline, filter, prefix, delimiter, amount
+            pattern,
+            mode,
+            case_sensitive,
+            whole_word,
+            multiline,
+            filter,
+            record_filter,
+            prefix,
+            delimiter,
+            amount,
         )
         return _helpers._count(self.search_page, (), options)
 
@@ -343,18 +372,21 @@ class AsyncIndexClient(_AsyncIndexClient):
         metadata: Mapping[str, MetadataValue] | None = None,
         if_match: str | None = None,
         if_none_match: bool = False,
+        records: Records | None = None,
     ) -> MutationResult:
         if isinstance(content, os.PathLike):
             with open(content, "rb") as file:
                 return await self._put(
-                    **_put_arguments(key, file, metadata, if_match, if_none_match)
+                    **_put_arguments(key, file, metadata, if_match, if_none_match, records)
                 )
         payload = _in_memory(content) or (content if _seekable(content) else None)
         if payload is not None:
             return await self._put(
-                **_put_arguments(key, payload, metadata, if_match, if_none_match)
+                **_put_arguments(key, payload, metadata, if_match, if_none_match, records)
             )
-        form = _Form(self._organization, self._index, key, metadata, if_match, if_none_match, size)
+        form = _Form(
+            self._organization, self._index, key, metadata, if_match, if_none_match, records, size
+        )
         chunks = content if isinstance(content, AsyncIterable) else _async_chunks(_chunks(content))
         response = await self._client.get_async_httpx_client().put(
             form.path,
@@ -399,13 +431,23 @@ class AsyncIndexClient(_AsyncIndexClient):
         whole_word: bool | None = None,
         multiline: bool | None = None,
         filter: str | None = None,
+        record_filter: str | None = None,
         prefix: str | None = None,
         delimiter: str | None = None,
         amount: int | None = None,
     ) -> QueryCount:
         """Count what a search matches, without returning the matches; see ``Search.count``."""
         options = _helpers._count_options(
-            pattern, mode, case_sensitive, whole_word, multiline, filter, prefix, delimiter, amount
+            pattern,
+            mode,
+            case_sensitive,
+            whole_word,
+            multiline,
+            filter,
+            record_filter,
+            prefix,
+            delimiter,
+            amount,
         )
         return await _helpers._async_count(self.search_page, (), options)
 

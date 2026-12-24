@@ -7,6 +7,7 @@ from attrs import define as _attrs_define
 
 from ..types import UNSET, Unset
 
+from ..models.records import Records
 from ..models.search_from import SearchFrom
 from typing import cast
 from typing import Literal
@@ -37,6 +38,18 @@ class PutObjectRecord:
             `---` or `...`, ending within the first 64 KiB and followed by at least one more line. A document
             without such a block is searched whole. The document is stored and returned unchanged, and results
             report its own line numbers; the lines before the start never match. Optional.
+        records (Records): Whether a document's lines are read as records, which a search can select by their fields
+            with
+            `record_filter`. A record is a line that is one JSON object, with no number beyond the range of a 64-bit float.
+            `auto` reads the records of
+            a document named `.jsonl` or `.ndjson`, or of one where at least half of the first 200 non-blank
+            lines that end within 64 KiB of where its search starts are records, and no line of any other document, so prose
+            or code that quotes a JSON line is
+            not read. `on` reads every line that is a record, whatever the rest of the document holds. `off`
+            reads none: a search with `record_filter` never returns a line of the document, and
+            storing it does not pay for reading its fields. Either way the document is stored unchanged and a
+            text search reads every line. It is applied when the document is stored; changing an index's
+            `records` does not change the documents already in it.
     """
 
     key: str
@@ -45,6 +58,7 @@ class PutObjectRecord:
     if_match: str | None = None
     if_none_match: Literal["*"] | None = None
     search_from: SearchFrom | None = None
+    records: Records | None = None
 
     def to_dict(self) -> dict[str, Any]:
         key = self.key
@@ -62,6 +76,11 @@ class PutObjectRecord:
         if not isinstance(_search_from_value, Unset):
             search_from = _search_from_value.value
 
+        _records_value = UNSET if self.records is None else self.records
+        records: str | Unset = UNSET
+        if not isinstance(_records_value, Unset):
+            records = _records_value.value
+
         field_dict: dict[str, Any] = {}
 
         field_dict.update(
@@ -78,6 +97,8 @@ class PutObjectRecord:
             field_dict["if_none_match"] = if_none_match
         if search_from is not UNSET:
             field_dict["search_from"] = search_from
+        if records is not UNSET:
+            field_dict["records"] = records
 
         return field_dict
 
@@ -110,6 +131,13 @@ class PutObjectRecord:
         else:
             search_from = SearchFrom(_search_from)
 
+        _records = d.pop("records", UNSET)
+        records: Records | Unset
+        if isinstance(_records, Unset):
+            records = UNSET
+        else:
+            records = Records(_records)
+
         put_object_record = cls(
             key=key,
             content=content,
@@ -117,6 +145,7 @@ class PutObjectRecord:
             if_match=(None if isinstance(if_match, Unset) else if_match),
             if_none_match=(None if isinstance(if_none_match, Unset) else if_none_match),
             search_from=(None if isinstance(search_from, Unset) else search_from),
+            records=(None if isinstance(records, Unset) else records),
         )
 
         return put_object_record

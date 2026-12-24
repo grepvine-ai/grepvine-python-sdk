@@ -10,6 +10,7 @@ from ..types import UNSET, Unset
 
 from ..models.index_state import IndexState
 from ..models.permission import Permission
+from ..models.records import Records
 from uuid import UUID
 import datetime
 
@@ -37,6 +38,18 @@ class Index:
         tags (IndexTags): Key/value labels on the index, for example the commit it was synced from. At most 64 tags. A
             key is 1 to 128 characters without whitespace or control characters; a value is at most 1,024 characters without
             control characters. Empty when none was set.
+        records (Records): Whether a document's lines are read as records, which a search can select by their fields
+            with
+            `record_filter`. A record is a line that is one JSON object, with no number beyond the range of a 64-bit float.
+            `auto` reads the records of
+            a document named `.jsonl` or `.ndjson`, or of one where at least half of the first 200 non-blank
+            lines that end within 64 KiB of where its search starts are records, and no line of any other document, so prose
+            or code that quotes a JSON line is
+            not read. `on` reads every line that is a record, whatever the rest of the document holds. `off`
+            reads none: a search with `record_filter` never returns a line of the document, and
+            storing it does not pay for reading its fields. Either way the document is stored unchanged and a
+            text search reads every line. It is applied when the document is stored; changing an index's
+            `records` does not change the documents already in it.
         state (IndexState): Where an index is in its life. `creating`: not usable yet. `ready`: the only state that
             answers searches. `recreate_required`: answers nothing until it is deleted and created again, or recreated by
             support, and its documents written again. `deleting`: deletion is in progress. `delete_failed`: deletion did not
@@ -58,6 +71,7 @@ class Index:
     canonical_id: str
     description: str
     tags: IndexTags
+    records: Records
     state: IndexState
     document_count: int
     content_bytes: int
@@ -74,6 +88,7 @@ class Index:
         canonical_id = self.canonical_id
         description = self.description
         tags = self.tags.to_dict()
+        records = self.records.value
         state = self.state.value
         document_count = self.document_count
         content_bytes = self.content_bytes
@@ -104,6 +119,7 @@ class Index:
                 "canonical_id": canonical_id,
                 "description": description,
                 "tags": tags,
+                "records": records,
                 "state": state,
                 "document_count": document_count,
                 "content_bytes": content_bytes,
@@ -134,6 +150,8 @@ class Index:
         description = d.pop("description")
 
         tags = IndexTags.from_dict(d.pop("tags"))
+
+        records = Records(d.pop("records"))
 
         state = IndexState(d.pop("state"))
 
@@ -166,6 +184,7 @@ class Index:
             canonical_id=canonical_id,
             description=description,
             tags=tags,
+            records=records,
             state=state,
             document_count=document_count,
             content_bytes=content_bytes,

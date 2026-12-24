@@ -44,7 +44,7 @@ async def test_one_batch_with_tagged_metadata(fx: Flavor, service: Service) -> N
             "content": "héllo\n",
             "metadata": {"kind": "guide", "n": 3, "score": 0.5, "draft": True, "at": stamp},
         },
-        {"key": "b.txt", "content": b"bytes\n", "if_match": "r0"},
+        {"key": "b.txt", "content": b"bytes\n", "if_match": "r0", "records": "on"},
         {"key": "c.txt", "content": "new\n", "if_none_match": True, "metadata": {"path": "x"}},
     ]
     results = await fx.run(fx.client.documents.put_many("acme", "docs", documents))
@@ -72,6 +72,7 @@ async def test_one_batch_with_tagged_metadata(fx: Flavor, service: Service) -> N
         },
     }
     assert second["content"] == "bytes\n" and second["if_match"] == "r0"
+    assert second["records"] == "on" and "records" not in third
     assert third["if_none_match"] == "*"
     assert third["metadata"]["path"] == {"type": "string", "value": "x"}
 

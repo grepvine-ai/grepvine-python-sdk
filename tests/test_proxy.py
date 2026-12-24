@@ -23,6 +23,7 @@ INDEX = {
     "canonical_id": "c",
     "description": "",
     "tags": {},
+    "records": "off",
     "state": "ready",
     "document_count": 0,
     "content_bytes": 0,

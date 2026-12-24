@@ -217,6 +217,31 @@ Filters are expressions over document metadata, such as
 `put_many` records `path` and `size` metadata on every document it stores, so
 filters on those fields work without extra effort.
 
+### Searching JSON records
+
+In a JSONL document, each line that is one JSON object is a record, and a
+search can select records by their fields. Reading them is off by default: turn
+it on for an index with `records`, or for one document with the same argument of
+`put` or key of `put_many`. `"auto"` reads documents named `.jsonl` or `.ndjson`
+and those that open with mostly JSON lines, and `"on"` reads every document.
+Documents already stored keep their setting until they are stored again.
+
+```python
+index.update(records="auto")
+index.put("logs/app.jsonl", '{"level": "error", "status": 503, "msg": "timed out"}\n')
+
+for hit in index.search(
+    pattern="",  # every record; a pattern narrows them further
+    record_filter="level = 'error' AND status >= 500",
+    filter="path STARTSWITH 'logs/'",
+):
+    print(f"{hit.key}:{hit.line_number}: {hit.text}")
+```
+
+`record_filter` has the syntax of `filter`: `filter` chooses documents, and
+`record_filter` the lines within them. `count` takes it too. It cannot be
+combined with `multiline`.
+
 ## Documents
 
 ```python

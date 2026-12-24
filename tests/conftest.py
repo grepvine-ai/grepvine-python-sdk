@@ -32,6 +32,7 @@ def index_json(name: str = "docs", state: str = "ready") -> dict[str, Any]:
         "canonical_id": "c",
         "description": "",
         "tags": {},
+        "records": "off",
         "state": state,
         "document_count": 0,
         "content_bytes": 0,

@@ -74,9 +74,13 @@ from .query_request import QueryRequest
 from .query_request_mode import QueryRequestMode
 from .query_request_output import QueryRequestOutput
 from .query_result import QueryResult
+from .records import Records
 from .register_request import RegisterRequest
 from .role import Role
 from .search_from import SearchFrom
+from .select import Select
+from .selected import Selected
+from .selected_record import SelectedRecord
 from .signup_mode import SignupMode
 from .staff_role import StaffRole
 from .storage_usage import StorageUsage
@@ -173,9 +177,13 @@ __all__ = (
     "QueryRequestMode",
     "QueryRequestOutput",
     "QueryResult",
+    "Records",
     "RegisterRequest",
     "Role",
     "SearchFrom",
+    "Select",
+    "Selected",
+    "SelectedRecord",
     "SignupMode",
     "StaffRole",
     "StorageUsage",
