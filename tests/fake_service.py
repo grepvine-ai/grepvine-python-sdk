@@ -57,6 +57,7 @@ class Index:
     tags: dict[str, str] = field(default_factory=dict)
     state: str = "ready"
     documents: dict[str, Document] = field(default_factory=dict)
+    records: str = "off"
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
 
     def json(self) -> dict[str, Any]:
@@ -67,6 +68,7 @@ class Index:
             "canonical_id": self.id,
             "description": self.description,
             "tags": self.tags,
+            "records": self.records,
             "state": self.state,
             "document_count": len(self.documents),
             "content_bytes": sum(len(d.content) for d in self.documents.values()),
@@ -508,6 +510,7 @@ class FakeGrepvine:
                     raise Refused(409, "conflict", f"index {org.name}/{body['name']} exists")
                 index = Index(org.name, body["name"], body.get("description", ""))
                 index.tags = dict(body.get("tags") or {})
+                index.records = body.get("records", "off")
                 index.state = "creating"
                 org.indexes[body["name"]] = index
                 return 201, index.json()
@@ -548,6 +551,7 @@ class FakeGrepvine:
         if method == "PATCH":
             if "description" in body:
                 index.description = body["description"]
+            index.records = body.get("records", index.records)
             for name, value in (body.get("tags") or {}).items():
                 if value is None:
                     index.tags.pop(name, None)

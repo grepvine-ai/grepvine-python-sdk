@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypeVar
+from typing import Any, TypeVar, TYPE_CHECKING
 
 from attrs import define as _attrs_define
 
@@ -9,6 +9,9 @@ from ..types import UNSET, Unset
 
 from ..models.query_request_mode import QueryRequestMode
 from ..models.query_request_output import QueryRequestOutput
+
+if TYPE_CHECKING:
+    from ..models.select import Select
 
 
 T = TypeVar("T", bound="QueryRequest")
@@ -34,6 +37,16 @@ class QueryRequest:
             and `\\z` mark the document's edges, and a match may contain line breaks. Default: False.
         filter_ (str): Search only the documents whose metadata matches this expression, such as `path STARTSWITH 'src/'
             AND size < 1048576`. At most 8,192 characters. Omit it to search every document.
+        record_filter (str): Match only lines that are records and whose fields match this expression, such as `level =
+            'error' AND status >= 500`. A record is a line that holds one JSON object, as each line of a JSONL document
+            does; its fields are the object's values by path, such as `user.email`, and a field of an array matches when any
+            element does. The expression uses the syntax of `filter`, with a field name in double quotes when it is not a
+            plain name, as in `"@timestamp"`. `filter` chooses the documents to search and `record_filter` the lines within
+            them. A document stored with `records` `off`, the default of an index, has no records. An empty expression is
+            the same as none. At most 8,192 bytes. It cannot be combined with `multiline`.
+        select (Select): Which parts of each result to return. Without it a result has its text. With it a result has
+            only the parts named here, besides its key, revision, position, matches and context lines, which are always
+            returned. It never changes which results a search finds, so `count` is the same with it.
         lines_before (int): How many lines before each result to return with it, from the same document. Default: 0.
         lines_after (int): How many lines after each result to return with it, from the same document. Default: 0.
         output (QueryRequestOutput): What a page returns. `matches` (the default) returns every result. `documents`
@@ -55,6 +68,8 @@ class QueryRequest:
     whole_word: bool = False
     multiline: bool = False
     filter_: str | None = None
+    record_filter: str | None = None
+    select: Select | None = None
     lines_before: int = 0
     lines_after: int = 0
     output: QueryRequestOutput = QueryRequestOutput.MATCHES
@@ -76,6 +91,12 @@ class QueryRequest:
         multiline = _multiline_value
         _filter__value = UNSET if self.filter_ is None else self.filter_
         filter_ = _filter__value
+        _record_filter_value = UNSET if self.record_filter is None else self.record_filter
+        record_filter = _record_filter_value
+        _select_value = UNSET if self.select is None else self.select
+        select: dict[str, Any] | Unset = UNSET
+        if not isinstance(_select_value, Unset):
+            select = _select_value.to_dict()
         _lines_before_value = UNSET if self.lines_before is None else self.lines_before
         lines_before = _lines_before_value
         _lines_after_value = UNSET if self.lines_after is None else self.lines_after
@@ -107,6 +128,10 @@ class QueryRequest:
             field_dict["multiline"] = multiline
         if filter_ is not UNSET:
             field_dict["filter"] = filter_
+        if record_filter is not UNSET:
+            field_dict["record_filter"] = record_filter
+        if select is not UNSET:
+            field_dict["select"] = select
         if lines_before is not UNSET:
             field_dict["lines_before"] = lines_before
         if lines_after is not UNSET:
@@ -122,6 +147,8 @@ class QueryRequest:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.select import Select  # noqa: PLC0415
+
         d = dict(src_dict)
         pattern = d.pop("pattern")
 
@@ -139,6 +166,15 @@ class QueryRequest:
         multiline = d.pop("multiline", UNSET)
 
         filter_ = d.pop("filter", UNSET)
+
+        record_filter = d.pop("record_filter", UNSET)
+
+        _select = d.pop("select", UNSET)
+        select: Select | Unset
+        if isinstance(_select, Unset):
+            select = UNSET
+        else:
+            select = Select.from_dict(_select)
 
         lines_before = d.pop("lines_before", UNSET)
 
@@ -162,6 +198,8 @@ class QueryRequest:
             whole_word=(False if isinstance(whole_word, Unset) else whole_word),
             multiline=(False if isinstance(multiline, Unset) else multiline),
             filter_=(None if isinstance(filter_, Unset) else filter_),
+            record_filter=(None if isinstance(record_filter, Unset) else record_filter),
+            select=(None if isinstance(select, Unset) else select),
             lines_before=(0 if isinstance(lines_before, Unset) else lines_before),
             lines_after=(0 if isinstance(lines_after, Unset) else lines_after),
             output=(QueryRequestOutput.MATCHES if isinstance(output, Unset) else output),

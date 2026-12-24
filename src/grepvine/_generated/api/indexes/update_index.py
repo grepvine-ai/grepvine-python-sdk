@@ -74,8 +74,8 @@ def sync_detailed(
 ) -> Response[Error | Index]:
     """Update an index
 
-     Changes the index's description or tags. A field absent from the request is left as it is. The name
-    is immutable.
+     Changes the index's description, tags or `records`. A field absent from the request is left as it
+    is. The name is immutable.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and
@@ -118,8 +118,8 @@ def sync(
 ) -> Error | Index | None:
     """Update an index
 
-     Changes the index's description or tags. A field absent from the request is left as it is. The name
-    is immutable.
+     Changes the index's description, tags or `records`. A field absent from the request is left as it
+    is. The name is immutable.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and
@@ -157,8 +157,8 @@ async def asyncio_detailed(
 ) -> Response[Error | Index]:
     """Update an index
 
-     Changes the index's description or tags. A field absent from the request is left as it is. The name
-    is immutable.
+     Changes the index's description, tags or `records`. A field absent from the request is left as it
+    is. The name is immutable.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and
@@ -199,8 +199,8 @@ async def asyncio(
 ) -> Error | Index | None:
     """Update an index
 
-     Changes the index's description or tags. A field absent from the request is left as it is. The name
-    is immutable.
+     Changes the index's description, tags or `records`. A field absent from the request is left as it
+    is. The name is immutable.
 
     Args:
         organization (str): A name: of an account, an organization or an agent. Accounts and

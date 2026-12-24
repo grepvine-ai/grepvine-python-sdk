@@ -12,6 +12,7 @@ from ..types import UNSET, Unset
 if TYPE_CHECKING:
     from ..models.context_line import ContextLine
     from ..models.match import Match
+    from ..models.selected import Selected
 
 
 T = TypeVar("T", bound="QueryResult")
@@ -46,6 +47,8 @@ class QueryResult:
             lines_after (list[ContextLine]): The requested lines after the result, in document order, starting at the line
                 just below its last line. Fewer are returned at the end of the document, and the field is omitted when there are
                 none.
+            selected (Selected): The parts of a result that the query's `select` named, by where they come from. Present
+                only when the query has a `select`.
     """
 
     key: str
@@ -62,6 +65,7 @@ class QueryResult:
     matches_truncated: bool
     lines_before: list[ContextLine] = _attrs_field(factory=list)
     lines_after: list[ContextLine] = _attrs_field(factory=list)
+    selected: Selected | None = None
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -97,6 +101,11 @@ class QueryResult:
                 lines_after_item = lines_after_item_data.to_dict()
                 lines_after.append(lines_after_item)
 
+        _selected_value = UNSET if self.selected is None else self.selected
+        selected: dict[str, Any] | Unset = UNSET
+        if not isinstance(_selected_value, Unset):
+            selected = _selected_value.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -119,6 +128,8 @@ class QueryResult:
             field_dict["lines_before"] = lines_before
         if lines_after is not UNSET:
             field_dict["lines_after"] = lines_after
+        if selected is not UNSET:
+            field_dict["selected"] = selected
 
         return field_dict
 
@@ -126,6 +137,7 @@ class QueryResult:
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         from ..models.context_line import ContextLine  # noqa: PLC0415
         from ..models.match import Match  # noqa: PLC0415
+        from ..models.selected import Selected  # noqa: PLC0415
 
         d = dict(src_dict)
         key = d.pop("key")
@@ -175,6 +187,13 @@ class QueryResult:
 
                 lines_after.append(lines_after_item)
 
+        _selected = d.pop("selected", UNSET)
+        selected: Selected | Unset
+        if isinstance(_selected, Unset):
+            selected = UNSET
+        else:
+            selected = Selected.from_dict(_selected)
+
         query_result = cls(
             key=key,
             revision=revision,
@@ -190,6 +209,7 @@ class QueryResult:
             matches_truncated=matches_truncated,
             lines_before=([] if isinstance(lines_before, Unset) else lines_before),
             lines_after=([] if isinstance(lines_after, Unset) else lines_after),
+            selected=(None if isinstance(selected, Unset) else selected),
         )
 
         query_result.additional_properties = d
